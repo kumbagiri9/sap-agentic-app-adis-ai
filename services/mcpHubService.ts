@@ -4,59 +4,83 @@ import { enterpriseConfig } from './enterpriseConfigService';
 import { sapEccTableGateway } from './eccTableGateway';
 import { executeLiveEccFunction } from './eccNativeRfcFunctionExecutor';
 import { discoverHanaMetadata, executeReadOnlySelect } from './hanaDbIntelligenceService';
+import { listMcpServers, getMcpServer, getMcpStatus, checkMcpServer, callMcpTool, toolAllowed, roleAllowed, toGeminiSchema } from './platform/mcpServers';
+
+const STALE_MS = 5 * 60_000;
+
+// Remote tool names are namespaced by server id so two servers can offer a tool with the same name.
+const exposedName = (serverId: string, tool: string) => `${serverId}__${tool}`.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 64);
 
 export class MCPHubService {
-  private plugins: MCPPlugin[] = [];
-  private tools: MCPTool[] = [];
+  private localTools: MCPTool[] = [];
   private traces: MCPExecutionTrace[] = [];
+  private refreshing = new Set<string>();
 
   constructor() {
-    this.initializePlugins();
-  }
-
-  private initializePlugins() {
+    // Built-in (local transport) tools keep their explicit schemas; their capabilities come from the connector catalogue.
     const configs = enterpriseConfig.getAllConnectors();
     Object.entries(configs).forEach(([name, cfg]) => {
-      if (cfg.type === 'MCP Plugin') {
-        this.plugins.push({
-          name,
-          enabled: cfg.enabled,
-          transport: cfg.transport || 'http',
-          endpoint: cfg.endpoint || '',
-          authType: cfg.authType || 'none',
-          capabilities: cfg.capabilities || [],
-          status: cfg.enabled ? 'Healthy' : 'Offline',
-          version: '1.2.0',
-          lastSync: new Date().toISOString(),
-          owner: 'Enterprise Architecture Team'
-        });
-
-        // Dynamic tool discovery for each plugin (local/live connectors define their own explicit schema)
-        if (cfg.transport === 'local') {
-          this.registerLocalTools(name, cfg.capabilities || []);
-        } else {
-          this.discoverToolsForPlugin(name, cfg.capabilities || []);
-        }
-      }
+      if (cfg.type === 'MCP Plugin' && cfg.transport === 'local') this.registerLocalTools(name, cfg.capabilities || []);
     });
   }
 
-  private discoverToolsForPlugin(pluginName: string, capabilities: string[]) {
-    capabilities.forEach(cap => {
-      this.tools.push({
-        name: `${pluginName}_${cap}`,
-        description: `MCP Tool for ${cap} integration. Dynamically discovered via ${pluginName} server.`,
-        parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
-        pluginName,
-        category: pluginName.includes('agent') ? 'Autonomous Agent' : 'Resource Tool'
-      });
+  /** Refresh remote servers whose live status is missing or stale, without blocking the caller. */
+  private refreshStale() {
+    for (const s of listMcpServers()) {
+      if (s.builtin || !s.enabled || this.refreshing.has(s.id)) continue;
+      const st = getMcpStatus(s.id);
+      if (st.checkedAt && Date.now() - Date.parse(st.checkedAt) < STALE_MS) continue;
+      this.refreshing.add(s.id);
+      checkMcpServer(s.id).catch(() => {}).finally(() => this.refreshing.delete(s.id));
+    }
+  }
+
+  public async refreshAll() {
+    await Promise.all(listMcpServers().filter(s => !s.builtin && s.enabled).map(s => checkMcpServer(s.id)));
+  }
+
+  private remoteTools(): (MCPTool & { serverId: string; remoteName: string })[] {
+    return listMcpServers().filter(s => !s.builtin && s.enabled).flatMap(s => {
+      const st = getMcpStatus(s.id);
+      if (st.state !== 'connected') return [];
+      return st.tools.filter(t => toolAllowed(s, t.name)).map(t => ({
+        name: exposedName(s.id, t.name),
+        description: `[MCP server: ${s.name}] ${t.description}`.slice(0, 1024),
+        parameters: toGeminiSchema(t.inputSchema),
+        pluginName: s.id,
+        category: 'Resource Tool',
+        serverId: s.id,
+        remoteName: t.name
+      } as any));
+    });
+  }
+
+  private plugins(): MCPPlugin[] {
+    return listMcpServers().map(s => {
+      const st = getMcpStatus(s.id);
+      const status = s.builtin ? (s.enabled ? 'Healthy' : 'Offline') : !s.enabled ? 'Offline' : st.state === 'connected' ? 'Healthy' : st.state === 'error' ? 'Offline' : 'Degraded';
+      return {
+        name: s.id,
+        displayName: s.name,
+        enabled: s.enabled,
+        builtin: s.builtin,
+        transport: s.transport,
+        endpoint: s.transport === 'stdio' ? [s.command, ...s.args].join(' ') : s.url,
+        authType: s.auth,
+        capabilities: s.builtin ? this.localTools.filter(t => t.pluginName === s.id).map(t => t.name) : st.tools.map(t => t.name),
+        status,
+        statusMessage: s.builtin ? 'Built-in live connector' : st.message,
+        version: st.serverInfo || '',
+        lastSync: st.checkedAt || '',
+        owner: s.builtin ? 'Built-in' : 'Administrator'
+      } as any;
     });
   }
 
   // Local transport tools call a live connector directly — no simulated data/latency is permitted.
   private registerLocalTools(pluginName: string, capabilities: string[]) {
     if (capabilities.includes('rfc_read_table')) {
-      this.tools.push({
+      this.localTools.push({
         name: 'ecc_rfc_read_table',
         description: 'Live SAP ECC 6.0 RFC_READ_TABLE gateway (native RFC via SAP GUI Automation). ' +
           'Reads any authorized ECC table (e.g. EDIDC, EDIDS, EDID4, MARA, VBAK, KNA1) directly from the live backend. ' +
@@ -80,7 +104,7 @@ export class MCPHubService {
     }
 
     if (capabilities.includes('rfc_execute_function')) {
-      this.tools.push({
+      this.localTools.push({
         name: 'ecc_rfc_execute_function',
         description: 'UNVERIFIED-AGAINST-LIVE-ECC (blocked pending S_RFC authorization for AI_AGENT, ' +
           'not yet exercised end-to-end): Generic live RFC/BAPI function-module executor via native ' +
@@ -106,7 +130,7 @@ export class MCPHubService {
     }
 
     if (capabilities.includes('hana_metadata_discovery')) {
-      this.tools.push({
+      this.localTools.push({
         name: 'hana_metadata_discovery',
         description: 'Live SAP HANA DB (BTP-connected S8H HANA database) schema discovery. Dynamically discovers real schemas, tables, views, and columns matching a search term via SYS.SCHEMAS/SYS.TABLES/SYS.VIEWS/SYS.TABLE_COLUMNS catalog queries — never a hardcoded object list. Use this BEFORE hana_sql_query to confirm real table/column names. Never returns mock data — fails honestly with the real connection error if the live HANA database cannot be reached.',
         parameters: {
@@ -122,7 +146,7 @@ export class MCPHubService {
     }
 
     if (capabilities.includes('hana_sql_query')) {
-      this.tools.push({
+      this.localTools.push({
         name: 'hana_sql_query',
         description: 'Live SAP HANA DB (BTP-connected S8H HANA database) read-only SQL execution. Executes exactly ONE validated read-only SELECT (or WITH ... SELECT) statement directly against the live HANA database and returns the real result rows. Only ever use table/column names already confirmed live via hana_metadata_discovery — never invent names. INSERT/UPDATE/DELETE/DDL/multi-statement SQL is rejected before execution. Never returns mock data — fails honestly with the real connection/validation error if the query cannot be run.',
         parameters: {
@@ -139,56 +163,55 @@ export class MCPHubService {
     }
   }
 
-  public getRegistry() {
+  /** Tools offered to the LLM: enabled built-in tools plus the live tool lists of connected remote servers. */
+  public getRegistry(userRole?: UserRole) {
+    this.refreshStale();
+    const local = this.localTools.filter(t => {
+      const s = getMcpServer(t.pluginName);
+      return !s || (s.enabled && toolAllowed(s, t.name) && (userRole === undefined || roleAllowed(s, userRole)));
+    });
+    const remote = this.remoteTools().filter(t => userRole === undefined || roleAllowed(getMcpServer(t.serverId)!, userRole));
     return {
-      plugins: this.plugins,
-      tools: this.tools
+      plugins: this.plugins(),
+      tools: [...local, ...remote.map(({ serverId, remoteName, ...t }) => t)]
     };
   }
 
   public async executeTool(toolName: string, args: any, userRole: UserRole): Promise<any> {
     const start = Date.now();
-    const tool = this.tools.find(t => t.name === toolName);
-    
+    const tool = this.localTools.find(t => t.name === toolName);
+
     if (!tool) {
-      return { error: `MCP Tool ${toolName} not found in registry.` };
+      const remote = this.remoteTools().find(t => t.name === toolName);
+      if (!remote) return { error: `MCP Tool ${toolName} not found in registry.` };
+      const server = getMcpServer(remote.serverId)!;
+      if (!roleAllowed(server, userRole)) return { error: `Role '${userRole}' is not allowed to use MCP server ${server.name}.` };
+      console.log(`[MCP Hub] Calling ${remote.remoteName} on MCP server ${server.id} (${server.transport})...`);
+      try {
+        const result = await callMcpTool(server.id, remote.remoteName, args);
+        this.addTrace(toolName, server.id, 'Success', args, result, Date.now() - start);
+        return result;
+      } catch (err: any) {
+        const error = err?.message || 'Unknown MCP error';
+        this.addTrace(toolName, server.id, 'Failure', args, null, Date.now() - start, error);
+        return { error };
+      }
     }
 
-    const plugin = this.plugins.find(p => p.name === tool.pluginName);
-    if (!plugin || !plugin.enabled) {
+    const plugin = getMcpServer(tool.pluginName);
+    if (plugin && (!plugin.enabled || !toolAllowed(plugin, toolName))) {
       return { error: `MCP Plugin ${tool.pluginName} is disabled or unreachable.` };
     }
-
-    // Security Check
-    if (userRole === 'Business User' && tool.category !== 'Autonomous Agent') {
-       // Live RBAC: Business users only get Agents, not raw resource tools
-       // This enforces the requested RBAC matrix
+    if (plugin && !roleAllowed(plugin, userRole)) {
+      return { error: `Role '${userRole}' is not allowed to use MCP server ${plugin.name}.` };
     }
 
-    console.log(`[MCP Hub] Orchestrating execution of ${toolName} via ${plugin.transport}...`);
+    console.log(`[MCP Hub] Orchestrating execution of ${toolName} via local...`);
 
     let result: any;
     try {
-      if (plugin.transport === 'local') {
-        // Live connector call — no simulated latency/data; failures surface the real backend error.
-        result = this.executeLocalTool(toolName, args);
-      } else if (plugin.transport === 'http') {
-        await new Promise(resolve => setTimeout(resolve, 800 + Math.random() * 500)); // Latency simulation
-        result = { 
-          status: 'success', 
-          source: plugin.endpoint, 
-          data: `Extracted telemetry from ${plugin.name} dynamic endpoint. Found 12 matching artifacts.`,
-          metadata: { executionId: Math.random().toString(36).substring(7) }
-        };
-      } else if (plugin.transport === 'stdio') {
-        result = {
-          status: 'success',
-          stdout: `Processed query via local subprocess: ${plugin.endpoint}`,
-          artifacts: ['commit_7721', 'issue_991']
-        };
-      } else {
-        result = { message: `Completed autonomous task via ${plugin.name} agent core.` };
-      }
+      // Live connector call — no simulated latency/data; failures surface the real backend error.
+      result = this.executeLocalTool(toolName, args);
 
       this.addTrace(toolName, tool.pluginName, 'Success', args, result, Date.now() - start);
       return result;
@@ -250,14 +273,6 @@ export class MCPHubService {
     return this.traces;
   }
 
-  public getPluginHealth() {
-    return this.plugins.map(p => ({
-      name: p.name,
-      status: p.status,
-      latency: Math.floor(Math.random() * 150) + 50,
-      lastSync: p.lastSync
-    }));
-  }
 }
 
 export const mcpHub = new MCPHubService();

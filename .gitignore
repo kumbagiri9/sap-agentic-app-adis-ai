@@ -41,3 +41,4 @@ config/secrets.enc.json
 config/.app-secret.key
 config/app-settings.json
 config/systems.json
+config/mcp-servers.json

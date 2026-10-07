@@ -9,7 +9,7 @@ import { getSapSystem, type SapSystem } from './sapSystems';
 type Token = { value: string; expiresAt: number };
 const tokenCache = new Map<string, Token>();
 
-async function clientCredentialsToken(cacheKey: string, tokenUrl: string, clientId: string, clientSecret: string, scope?: string): Promise<string> {
+export async function clientCredentialsToken(cacheKey: string, tokenUrl: string, clientId: string, clientSecret: string, scope?: string): Promise<string> {
   const cached = tokenCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now() + 30_000) return cached.value;
   const body = new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId });

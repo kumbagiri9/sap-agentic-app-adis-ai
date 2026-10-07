@@ -444,6 +444,7 @@ export const McpRegistryCard: React.FC<{ data: MCPRegistry }> = ({ data }) => {
   if (!data) return null;
   const plugins = Array.isArray(data.plugins) ? data.plugins : [];
   const tools = Array.isArray(data.tools) ? data.tools : [];
+  const configure = (focus?: string) => window.dispatchEvent(new CustomEvent('open-system-admin', { detail: { tab: 'mcp', focus } }));
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl shadow-xl mb-6 overflow-hidden w-full animate-in zoom-in-95">
@@ -452,15 +453,18 @@ export const McpRegistryCard: React.FC<{ data: MCPRegistry }> = ({ data }) => {
           <Workflow className="w-5 h-5 text-indigo-300" />
           <span className="font-black text-[10px] uppercase tracking-widest">MCP Dynamic Registry</span>
         </div>
-        <div className="text-[8px] font-black uppercase opacity-60">Plugins: {plugins.length} | Tools: {tools.length}</div>
+        <div className="flex items-center gap-3">
+          <div className="text-[8px] font-black uppercase opacity-60">Plugins: {plugins.length} | Tools: {tools.length}</div>
+          <button type="button" onClick={() => configure()} className="text-[9px] font-black uppercase tracking-wider border border-indigo-300/60 rounded-lg px-2 py-1 hover:bg-white/10">Configure</button>
+        </div>
       </div>
 
       <div className="p-6 space-y-8">
         <div>
           <h4 className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-4">Registered Plugins</h4>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {plugins.map((plugin, i) => (
-              <div key={i} className="p-4 border border-slate-100 bg-slate-50/50 rounded-2xl flex items-start space-x-4">
+            {plugins.map((plugin: any, i) => (
+              <div key={i} onClick={() => configure(plugin.name)} title={plugin.statusMessage ? `${plugin.statusMessage} — click to configure` : 'Click to configure'} className="p-4 border border-slate-100 bg-slate-50/50 rounded-2xl flex items-start space-x-4 cursor-pointer hover:border-indigo-300 transition-colors">
                 <div className={`w-10 h-10 rounded-xl flex items-center justify-center border-2 ${
                   plugin.status === 'Healthy' ? 'bg-green-50 border-green-100 text-green-600' : 'bg-amber-50 border-amber-100 text-amber-600'
                 }`}>
@@ -468,7 +472,7 @@ export const McpRegistryCard: React.FC<{ data: MCPRegistry }> = ({ data }) => {
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex justify-between items-start">
-                    <span className="text-[11px] font-black text-slate-800 uppercase tracking-tight truncate">{plugin.name}</span>
+                    <span className="text-[11px] font-black text-slate-800 uppercase tracking-tight truncate">{plugin.displayName || plugin.name}</span>
                     <span className={`text-[7px] font-black px-1.5 rounded uppercase ${
                       plugin.status === 'Healthy' ? 'bg-green-500 text-white' : 'bg-amber-500 text-white'
                     }`}>{plugin.status}</span>
@@ -488,7 +492,7 @@ export const McpRegistryCard: React.FC<{ data: MCPRegistry }> = ({ data }) => {
           <h4 className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-4">Discovered Capabilities (AI Tools)</h4>
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
             {tools.map((tool, i) => (
-              <div key={i} className="p-3 bg-white border border-slate-200 rounded-xl shadow-sm hover:border-indigo-300 transition-colors cursor-help group">
+              <div key={i} onClick={() => configure(tool.pluginName)} title="Click to configure the MCP server that provides this tool" className="p-3 bg-white border border-slate-200 rounded-xl shadow-sm hover:border-indigo-300 transition-colors cursor-pointer group">
                 <div className="text-[10px] font-black text-slate-800 uppercase tracking-tight mb-1 truncate">{tool.name}</div>
                 <div className="text-[8px] text-slate-400 font-bold leading-tight line-clamp-2 mb-2">{tool.description}</div>
                 <div className="flex items-center justify-between">
@@ -500,6 +504,23 @@ export const McpRegistryCard: React.FC<{ data: MCPRegistry }> = ({ data }) => {
           </div>
         </div>
       </div>
+    </div>
+  );
+};
+
+export const McpToolResultCard: React.FC<{ data: { server: string; tool: string; text?: string; structuredContent?: any } }> = ({ data }) => {
+  if (!data) return null;
+  const output = data.text || (data.structuredContent ? JSON.stringify(data.structuredContent, null, 2) : '');
+  return (
+    <div className="bg-white border border-slate-200 rounded-2xl shadow-xl mb-6 overflow-hidden w-full">
+      <div className="p-4 bg-indigo-900 flex justify-between items-center text-white">
+        <div className="flex items-center space-x-3">
+          <Workflow className="w-5 h-5 text-indigo-300" />
+          <span className="font-black text-[10px] uppercase tracking-widest">MCP Tool Result · {data.server} / {data.tool}</span>
+        </div>
+        <span className="text-[8px] font-black uppercase bg-emerald-500 rounded px-1.5 py-0.5">Live</span>
+      </div>
+      <pre className="max-h-[360px] overflow-auto p-4 text-[11px] text-slate-700 whitespace-pre-wrap">{output.slice(0, 20000) || 'The tool returned no text content.'}</pre>
     </div>
   );
 };

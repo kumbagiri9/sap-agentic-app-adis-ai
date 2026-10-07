@@ -41,6 +41,7 @@ import {
   EnterpriseInsightCard,
   ConnectorStatusCard,
   McpRegistryCard,
+  McpToolResultCard,
   McpTraceCard,
   IdocSummaryCard,
   IdocAnalysisCard,
@@ -196,7 +197,7 @@ import {
 } from './components/DataCards';
 import { S4MigrationDashboardCard } from './components/S4MigrationCards';
 import { SapSystemSelector } from './components/SapSystemSelector';
-import { SystemAdministrationModal } from './components/SystemAdministrationModal';
+import { SystemAdministrationModal, type AdminTab } from './components/SystemAdministrationModal';
 import { SapMindsLogo } from './components/SapMindsLogo';
 import { getSelectedSapSystemId, loadSapSystems } from './services/platform/sapSystemClient';
 import { activeSapSystem, sapFioriBase, sapWebguiBase } from './services/platform/sapSystems';
@@ -809,6 +810,12 @@ const App: React.FC = () => {
   const [eccStatusMsg, setEccStatusMsg] = useState('Verifying ECC route via proxy...');
   const [sapSystemId, setSapSystemId] = useState(() => getSelectedSapSystemId());
   const [adminOpen, setAdminOpen] = useState(false);
+  const [adminTarget, setAdminTarget] = useState<{ tab?: AdminTab; focus?: string }>({});
+  useEffect(() => {
+    const onOpen = (e: Event) => { setAdminTarget((e as CustomEvent).detail || {}); setAdminOpen(true); };
+    window.addEventListener('open-system-admin', onOpen);
+    return () => window.removeEventListener('open-system-admin', onOpen);
+  }, []);
   useEffect(() => {
     const onChange = () => setSapSystemId(getSelectedSapSystemId());
     window.addEventListener('sap-system-changed', onChange);
@@ -1672,6 +1679,7 @@ const App: React.FC = () => {
             {result.type === 'enterprise_insight' && <EnterpriseInsightCard data={result.data} />}
             {result.type === 'connector_status' && <ConnectorStatusCard data={result.data} />}
             {result.type === 'mcp_discovery' && <McpRegistryCard data={result.data} />}
+            {result.type === 'mcp_tool_result' && <McpToolResultCard data={result.data} />}
             {result.type === 'mcp_trace' && <McpTraceCard data={result.data} />}
             {result.type === 'idoc_summary' && <IdocSummaryCard data={result.data} />}
             {result.type === 'idoc_analysis' && <IdocAnalysisCard data={result.data} />}
@@ -2295,10 +2303,8 @@ const App: React.FC = () => {
               <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">MCP Dynamic Orchestration</label>
               <div className="grid grid-cols-1 gap-2">
                 <button 
-                  onClick={() => {
-                    setInput("Show me all registered MCP plugins and discovered tools.");
-                    handleSubmit(undefined, "Show me all registered MCP plugins and discovered tools.");
-                  }}
+                  onClick={() => window.dispatchEvent(new CustomEvent('open-system-admin', { detail: { tab: 'mcp' } }))}
+                  title="Configure MCP servers, authentication, tool access and roles (administrators)"
                   className="flex items-center space-x-3 p-3 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-all text-left shadow-sm group"
                 >
                   <div className="w-8 h-8 bg-indigo-50 text-indigo-600 rounded-lg flex items-center justify-center group-hover:bg-indigo-600 group-hover:text-white transition-colors">
@@ -2306,7 +2312,7 @@ const App: React.FC = () => {
                   </div>
                   <div className="flex flex-col">
                     <span className="text-[11px] font-black text-slate-800 uppercase tracking-tight">MCP REGISTRY</span>
-                    <span className="text-[9px] text-slate-400 font-bold">Tool & Agent Discovery</span>
+                    <span className="text-[9px] text-slate-400 font-bold">Configure Servers & Tools</span>
                   </div>
                 </button>
                 <button 
@@ -2426,13 +2432,13 @@ const App: React.FC = () => {
             <button
               type="button"
               id="system-admin-btn"
-              onClick={() => setAdminOpen(true)}
-              title="System Administration: SAP connections, ECC, LDAP/SSO, AI model and security settings"
+              onClick={() => { setAdminTarget({}); setAdminOpen(true); }}
+              title="System Administration: SAP connections, ECC, MCP servers, LDAP/SSO, AI model and security settings"
               className="bg-slate-100 border border-slate-200 rounded-xl px-2.5 py-1.5 text-slate-600 hover:text-[#002f5a] hover:bg-slate-200/60 text-[10px] font-black uppercase tracking-tight flex items-center gap-1.5"
             >
               <i className="fas fa-gear"></i><span className="hidden md:inline">Settings</span>
             </button>
-            <SystemAdministrationModal open={adminOpen} onClose={() => { setAdminOpen(false); loadSapSystems().then(() => window.dispatchEvent(new Event('sap-systems-loaded'))).catch(() => {}); }} />
+            <SystemAdministrationModal key={`${adminTarget.tab || ''}:${adminTarget.focus || ''}`} open={adminOpen} initialTab={adminTarget.tab} focus={adminTarget.focus} onClose={() => { setAdminOpen(false); loadSapSystems().then(() => window.dispatchEvent(new Event('sap-systems-loaded'))).catch(() => {}); }} />
             <SapSystemSelector />
             {/* SAP Environment Selector (ECC | BOTH | S/4HANA) */}
             <div className="bg-slate-100 p-0.5 md:p-1 rounded-xl flex items-center border border-slate-200 shadow-inner" id="sap-environment-selector">

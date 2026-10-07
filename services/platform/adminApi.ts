@@ -9,6 +9,11 @@ import { listSapSystems, getSapSystem, defaultSapSystemId, sapOrigin, sapBasicAu
 import { readSystemsFile, saveSystemToFile, removeSystemFromFile, setDefaultSystemInFile } from './sapSystemsConfig';
 import { testSapConnection } from './systemsApi';
 import { runWithSapSystem } from './sapContext';
+import { isProductionProfile } from './sapSystems';
+import { listMcpServers, getMcpServer, getMcpStatus, saveMcpServer, deleteMcpServer, checkMcpServer, callMcpTool, mcpSecretSet } from './mcpServers';
+
+// Launching local processes is powerful; production deployments must opt in explicitly.
+const stdioAllowed = () => process.env.MCP_ALLOW_STDIO ? /^(1|true|yes)$/i.test(process.env.MCP_ALLOW_STDIO) : !isProductionProfile();
 
 const STANDARD_APIS = ['API_SALES_ORDER_SRV', 'API_BILLING_DOCUMENT_SRV', 'API_BUSINESS_PARTNER', 'API_PRODUCT_SRV', 'API_PURCHASEORDER_PROCESS_SRV', 'API_MATERIAL_STOCK_SRV', 'API_SUPPLIERINVOICE_PROCESS_SRV', 'API_JOURNALENTRYITEMBASIC_SRV', 'API_OUTBOUND_DELIVERY_SRV', 'API_GLACCOUNTINCHARTOFACCOUNTS_SRV'];
 
@@ -201,6 +206,54 @@ export function registerAdminRoutes(app: Express) {
     if (b.url) { try { const u = new URL(b.url); host = u.hostname; port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80); } catch { /* fall back to host/port */ } }
     if (!host || !port) return res.json({ ok: false, message: 'Enter the ECC host and port (or URL) first.' });
     res.json(await tcpReachable(host, port));
+  });
+
+  const mcpView = async (id: string) => {
+    const s = getMcpServer(id)!;
+    const { mcpHub } = await import('../mcpHubService');
+    const builtinTools = s.builtin ? mcpHub.getRegistry().tools.filter(t => t.pluginName === id).map(t => ({ name: t.name, description: t.description, inputSchema: t.parameters })) : [];
+    const status = getMcpStatus(id);
+    return { ...s, secretSet: mcpSecretSet(id), status: s.builtin ? { state: s.enabled ? 'builtin' : 'disabled', message: 'Built-in connector — live status is shown per SAP system (SAP Connection / ECC tabs).', tools: builtinTools } : status };
+  };
+
+  app.get('/api/admin/mcp', requireAdmin, async (_req, res) => {
+    res.json({ servers: await Promise.all(listMcpServers().map(s => mcpView(s.id))), stdioAllowed: stdioAllowed() });
+  });
+
+  app.post('/api/admin/mcp', requireAdmin, json, async (req, res) => {
+    const b = req.body || {};
+    if (b.transport === 'stdio' && !stdioAllowed()) return res.status(400).json({ error: 'Local (stdio) MCP servers are disabled in this deployment. Set MCP_ALLOW_STDIO=true to allow them.' });
+    try {
+      const saved = await saveMcpServer({ ...b, secret: b.secret ? String(b.secret) : undefined });
+      if (saved.enabled && !saved.builtin) await checkMcpServer(saved.id);
+      res.json({ ok: true, server: await mcpView(saved.id) });
+    } catch (e: any) { res.status(400).json({ error: e.message }); }
+  });
+
+  app.delete('/api/admin/mcp/:id', requireAdmin, async (req, res) => {
+    try { await deleteMcpServer(req.params.id); res.json({ ok: true }); } catch (e: any) { res.status(400).json({ error: e.message }); }
+  });
+
+  app.post('/api/admin/mcp/:id/test', requireAdmin, async (req, res) => {
+    if (!getMcpServer(req.params.id)) return res.status(404).json({ error: 'Save the server first, then test it.' });
+    await checkMcpServer(req.params.id);
+    res.json({ server: await mcpView(req.params.id) });
+  });
+
+  app.post('/api/admin/mcp/:id/call', requireAdmin, json, async (req, res) => {
+    const s = getMcpServer(req.params.id);
+    if (!s) return res.status(404).json({ error: 'Unknown MCP server.' });
+    const tool = String(req.body?.tool || '');
+    const started = Date.now();
+    try {
+      if (s.builtin) {
+        const { mcpHub } = await import('../mcpHubService');
+        const result = await mcpHub.executeTool(tool, req.body?.args || {}, 'Administrator');
+        return res.json({ ok: !result?.error, ms: Date.now() - started, result });
+      }
+      const result = await callMcpTool(s.id, tool, req.body?.args || {});
+      res.json({ ok: true, ms: Date.now() - started, result });
+    } catch (e: any) { res.json({ ok: false, ms: Date.now() - started, result: { error: e.message } }); }
   });
 }
 

@@ -45,6 +45,11 @@ async function startServer() {
   applySettingsToEnv();
   const sapSystems = loadSapSystems();
   console.log(`[SAP SYSTEMS] ${sapSystems.map(s => `${s.id} (${s.type}, ${s.connectivity})`).join(', ') || 'none configured'}; default ${defaultSapSystemId() || '-'}`);
+  import("./services/platform/mcpServers").then(async m => {
+    await m.refreshAllMcpServers();
+    const remote = m.listMcpServers().filter(s => !s.builtin && s.enabled);
+    console.log(`[MCP] ${remote.length ? remote.map(s => `${s.id}: ${m.getMcpStatus(s.id).state} (${m.getMcpStatus(s.id).tools.length} tools)`).join(', ') : 'no external MCP servers configured'}`);
+  }).catch(e => console.warn(`[MCP] startup check failed: ${e?.message || e}`));
 
   const { processSapQuery, isSimulatedTool } = await import("./services/geminiService");
   const { buildAnswerProvenance } = await import("./services/answerProvenance");

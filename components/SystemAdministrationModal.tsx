@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { api, Card, Check, Input, Select, Btn, ResultLine, secretPlaceholder, type Result } from './adminUi';
+import { McpServersPanel } from './McpServersPanel';
 
-type Tab = 'ldap' | 'sap' | 'ecc' | 'local' | 'external' | 'ai';
+export type AdminTab = 'ldap' | 'sap' | 'ecc' | 'mcp' | 'local' | 'external' | 'ai';
+type Tab = AdminTab;
 const TABS: { id: Tab; label: string }[] = [
-  { id: 'ldap', label: 'LDAP + Bootstrap' }, { id: 'sap', label: 'SAP Connection' }, { id: 'ecc', label: 'ECC' },
+  { id: 'ldap', label: 'LDAP + Bootstrap' }, { id: 'sap', label: 'SAP Connection' }, { id: 'ecc', label: 'ECC' }, { id: 'mcp', label: 'MCP Servers' },
   { id: 'local', label: 'Local' }, { id: 'external', label: 'External Systems' }, { id: 'ai', label: 'AI Model' }
 ];
 
@@ -15,52 +18,17 @@ type SystemForm = {
   source?: string; isDefault?: boolean; lastDiscovery?: { at: string; items: Capability[] } | null;
 };
 type Capability = { capability: string; status: string; detail: string };
-type Result = { ok: boolean; message: string } | null;
 
 const NEW_SYSTEM: SystemForm = {
   id: '', type: 'S4HANA', description: '', url: '', client: '', connectivity: 'direct', auth: 'basic', user: '', destinationName: '',
   webgui: '', fiori: '', oauthTokenUrl: '', oauthClientId: '', hanaAccess: 'adt-freestyle', cdsFirst: true, hanaGuardrails: true, writeEnabled: false, language: 'EN'
 };
 
-const api = async (url: string, init?: RequestInit) => {
-  const res = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', 'x-sap-system': '', ...(init?.headers || {}) } });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
-};
-
-const Card: React.FC<{ title: string; children: React.ReactNode; className?: string }> = ({ title, children, className }) => (
-  <div className={`bg-slate-50 border border-slate-200 rounded-2xl p-4 ${className || ''}`}>
-    <div className="text-[10px] font-black uppercase tracking-[0.18em] text-slate-700 mb-3">{title}</div>
-    <div className="space-y-2">{children}</div>
-  </div>
-);
-const Check: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void; hint?: string }> = ({ label, checked, onChange, hint }) => (
-  <label className="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-700 cursor-pointer" title={hint}>
-    <span>{label}</span><input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} className="w-4 h-4 accent-[#002f5a]" />
-  </label>
-);
-const Input: React.FC<{ value: string; onChange: (v: string) => void; placeholder: string; type?: string; disabled?: boolean }> = ({ value, onChange, placeholder, type, disabled }) => (
-  <input type={type || 'text'} value={value} disabled={disabled} onChange={e => onChange(e.target.value)} placeholder={placeholder} autoComplete={type === 'password' ? 'new-password' : 'off'}
-    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-700 placeholder:text-slate-400 disabled:bg-slate-100" />
-);
-const Select: React.FC<{ value: string; onChange: (v: string) => void; options: [string, string][] }> = ({ value, onChange, options }) => (
-  <select value={value} onChange={e => onChange(e.target.value)} className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-700">
-    {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-  </select>
-);
-const Btn: React.FC<{ onClick: () => void; children: React.ReactNode; primary?: boolean; disabled?: boolean }> = ({ onClick, children, primary, disabled }) => (
-  <button type="button" onClick={onClick} disabled={disabled}
-    className={`px-4 py-2 rounded-xl text-[11px] font-black uppercase tracking-wider border transition disabled:opacity-50 ${primary ? 'bg-[#002f5a] text-white border-[#002f5a] hover:bg-[#003d75]' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'}`}>{children}</button>
-);
-const ResultLine: React.FC<{ r: Result }> = ({ r }) => r ? <div className={`text-xs rounded-lg px-3 py-2 ${r.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>{r.message}</div> : null;
-const secretPlaceholder = (set: boolean, label: string) => set ? `${label} (saved — leave blank to keep)` : label;
-
-export const SystemAdministrationModal: React.FC<{ open: boolean; onClose: () => void }> = (props) =>
+export const SystemAdministrationModal: React.FC<{ open: boolean; onClose: () => void; initialTab?: Tab; focus?: string }> = (props) =>
   props.open ? createPortal(<SystemAdministrationWindow {...props} />, document.body) : null;
 
-const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const [tab, setTab] = useState<Tab>('ldap');
+const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void; initialTab?: Tab; focus?: string }> = ({ open, onClose, initialTab, focus }) => {
+  const [tab, setTab] = useState<Tab>(initialTab || 'ldap');
   const [session, setSession] = useState<{ authenticated: boolean; setupMode: boolean; adminPasswordConfigured: boolean; user: string | null } | null>(null);
   const [login, setLogin] = useState({ username: 'admin', password: '' });
   const [data, setData] = useState<any>(null);
@@ -119,7 +87,7 @@ const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void 
     <div className="bg-[#002f5a] text-white px-6 py-4 flex items-center justify-between rounded-t-2xl">
       <div>
         <div className="text-sm font-black uppercase tracking-[0.2em]">System Administration</div>
-        <div className="text-[11px] text-blue-100">Bootstrap, LDAP, SAP connections, roles, and enterprise settings</div>
+        <div className="text-[11px] text-blue-100">Bootstrap, LDAP, SAP connections, MCP servers, roles, and enterprise settings</div>
       </div>
       <button type="button" onClick={onClose} className="px-3 py-1.5 border border-blue-200/60 rounded-lg text-[10px] font-black uppercase tracking-wider hover:bg-white/10">Close</button>
     </div>
@@ -301,6 +269,8 @@ const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void 
             </Card>
           )}
 
+          {settings && tab === 'mcp' && <McpServersPanel focus={focus} />}
+
           {settings && tab === 'local' && (
             <Card title="Local settings">
               <Input value={settings.local.knowledgePath} onChange={v => upd('local.knowledgePath', v)} placeholder="Local knowledge folder (e.g. C:/sap or /data/knowledge)" />
@@ -351,7 +321,7 @@ const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void 
             <button type="button" className="text-[11px] text-slate-500 underline" onClick={() => run('logout', async () => { await api('/api/admin/logout', { method: 'POST' }); await load(); })}>Sign out</button>
             <div className="flex gap-2">
               <Btn onClick={onClose}>Cancel</Btn>
-              {tab !== 'sap' && <Btn primary disabled={busy === 'save'} onClick={saveSettings}>Save Settings</Btn>}
+              {tab !== 'sap' && tab !== 'mcp' && <Btn primary disabled={busy === 'save'} onClick={saveSettings}>Save Settings</Btn>}
             </div>
           </div>
           <ResultLine r={results.save || null} />

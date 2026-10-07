@@ -14589,7 +14589,7 @@ async function processSapQueryCore(
       onAgentUpdate?.(AGENTS.ORCHESTRATOR.name, `Verifying SAP Plugin access...`);
     }
     
-    const registry = mcpHub.getRegistry();
+    const registry = mcpHub.getRegistry(userRole);
     const mcpTools: FunctionDeclaration[] = (registry?.tools || [])
       // Preserve strict ECC/S4 backend isolation for dynamically registered MCP tools too.
       .filter(t => backendTarget !== 'S/4HANA' || !t.name.toLowerCase().startsWith('ecc_'))
@@ -21007,6 +21007,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
           } else {
             onAgentUpdate?.(AGENTS.ORCHESTRATOR.name, `Invoking dynamic MCP tool: ${call.name}...`);
             resultData = await mcpHub.executeTool(call.name, call.args, userRole);
+            if (resultData?.server && resultData?.tool) type = 'mcp_tool_result';
           }
         } catch (err: any) {
           console.error(`[TOOL EXECUTION ERROR] Failed to execute tool ${call.name}:`, err);
@@ -21120,8 +21121,29 @@ If the image is unclear or unreadable, say so plainly and ask for a clearer imag
       }
     }
 
+    // External MCP servers return raw tool output; answer the question from that live output only.
+    let mcpText: string | null = null;
+    const mcpEvidence = toolResults.filter(r => r.type === 'mcp_tool_result');
+    if (!response.text && mcpEvidence.length > 0) {
+      onAgentUpdate?.(AGENTS.ORCHESTRATOR.name, 'Composing the answer from the live MCP tool output...');
+      try {
+        const evidence = JSON.stringify(mcpEvidence.map(r => ({ server: r.data.server, tool: r.data.tool, output: r.data.text || r.data.structuredContent || r.data.content }))).slice(0, 30000);
+        const mcpResponse = await generateContentWithFallback({
+          model: 'gemini-3.1-flash-lite',
+          contents: [{ role: 'user', parts: [{ text: `Question: "${query}"\n\nLive MCP tool output (JSON):\n${evidence}` }] }],
+          config: {
+            systemInstruction: `You are the enterprise integration agent for ${userRole}. Answer the user's question using only the live MCP tool output provided. Quote values exactly as returned; if the output does not answer the question, say so plainly. Never invent data. Use bold headings and markdown tables where helpful.`,
+            maxOutputTokens: 4096
+          }
+        });
+        mcpText = mcpResponse.text?.trim() || null;
+      } catch (mcpErr) {
+        console.error('[MCP ANSWER ERROR]', mcpErr);
+      }
+    }
+
     const usedSimulatedTool = toolResults.some(r => isSimulatedTool(r.toolName));
-    const noLiveAnswer = !response.text && !retriedImageText && !liveDataSummary && !knowledgeText;
+    const noLiveAnswer = !response.text && !retriedImageText && !liveDataSummary && !knowledgeText && !mcpText;
     if (backendTarget !== 'ECC' && !(images && images.length > 0) && (noLiveAnswer || usedSimulatedTool)) {
       const recovered = await recoverWithLiveIntelligence(query, onAgentUpdate);
       if (recovered) return recovered;
@@ -21136,7 +21158,7 @@ If the image is unclear or unreadable, say so plainly and ask for a clearer imag
     }
 
     return {
-      text: response.text || retriedImageText || knowledgeText || liveDataSummary || (liveToolError
+      text: response.text || retriedImageText || knowledgeText || mcpText || liveDataSummary || (liveToolError
         ? `Live SAP request could not be completed: ${liveToolError}`
         : (images && images.length > 0
           ? 'The vision model returned an empty analysis for this image on two attempts, with no error reported. This can happen with very large, low-resolution, or unusual image formats. Please try re-uploading a clearer screenshot (PNG/JPG) or resend your question.'
