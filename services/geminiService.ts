@@ -14410,6 +14410,8 @@ function needsEccLiveRecovery(query: string, result: { text: string; toolResults
   if (trs.some(r => S4_ONLY_TOOL_NAMES.has(String(r.toolName)) || r.type === 'hana_db_intelligence_report')) return true;
   const withData = trs.filter(toolResultHasData);
   if (!withData.length) return !result.text?.trim() || /^Live SAP (response returned no text|request could not be completed)/i.test(result.text.trim());
+  // A T-code catalog answers "which transactions", not a business-data question.
+  if (withData.every(r => r.type === 'ecc_transactions' || r.toolName === 'getSapEccTransactions') && !/\b(t-?codes?|transactions?|transaction codes?)\b/i.test(query)) return true;
   // A raw generic table read (first page, no aggregation) does not answer a totals/ranking/breakdown question.
   const genericOnly = withData.every(r => /^(sap_read_table|ecc_rfc_read_table)$/.test(String(r.toolName)) || r.type === 'ecc_table_data');
   if (genericOnly && /\b(by|per|top|total|totals|sum|how many|count|number of|average|highest|lowest|largest|most|least|group(ed)?|breakdown|summary|overview)\b/i.test(query)) return true;

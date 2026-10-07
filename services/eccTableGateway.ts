@@ -30,6 +30,7 @@ export interface TableDefinition {
 export interface SapReadTableOptions {
   table?: string;
   tableName?: string;
+  pageCap?: number;
   fields?: string[];
   filters?: string | string[];
   options?: string | string[];

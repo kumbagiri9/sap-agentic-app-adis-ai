@@ -74,7 +74,8 @@ function soapCall(functionName: string, bodyXml: string): string {
     const detail = (decoded.match(/<detail>([\s\S]*?)<\/detail>/) || [])[1]?.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     throw new Error(`[LIVE SAP REQUIRED] ECC ${functionName} failed (HTTP ${res.status})${fault ? `: ${fault}` : ''}${detail ? ` - ${detail}` : ''}`);
   }
-  return body;
+  // Some ECC releases return the whole envelope entity-encoded (&lt;SOAP-ENV:...); decode that outer layer once.
+  return /^\s*&lt;/.test(body) ? xmlDecode(body) : body;
 }
 
 export const soapEccRfcTableReader: LiveSapTableReader = request => {

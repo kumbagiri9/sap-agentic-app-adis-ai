@@ -9,7 +9,7 @@ type Row = Record<string, string>;
 type FieldInfo = { name: string; key: boolean; type: string; length: number; decimals: number; text: string; domain?: string; checkTable?: string };
 type Condition = { field: string; op: string; value?: string; values?: string[]; low?: string; high?: string };
 type Step = { id: string; table: string; fields: string[]; where?: Condition[]; maxRows?: number; linkFrom?: { step: string; field: string; toField: string } };
-type Plan = { steps: Step[]; present?: { step: string; groupBy?: string[]; sum?: string[]; count?: boolean; sortBy?: string; descending?: boolean; top?: number } ; title?: string };
+type Plan = { steps: Step[]; present?: { step: string; groupBy?: string[]; sum?: string[]; count?: boolean; sortBy?: string; descending?: boolean; top?: number; labels?: { field: string; step: string; key: string; text: string }[] } ; title?: string };
 
 // SAP standard ECC tables per module (dictionary knowledge only; their existence and fields are checked live).
 const ECC_TABLE_CATALOG: Record<string, string> = {
@@ -168,7 +168,7 @@ const codeTextCache = new Map<string, Map<string, string>>();
 export function eccCodeTexts(info: FieldInfo, values: string[]): Map<string, string> {
   const out = new Map<string, string>();
   const vals = [...new Set(values.map(v => String(v || '').trim()).filter(Boolean))].slice(0, 300);
-  if (!vals.length || NUMERIC.has(info.type) || ['DATS', 'TIMS'].includes(info.type)) return out;
+  if (!vals.length || NUMERIC.has(info.type) || ['DATS', 'TIMS', 'CUKY', 'UNIT', 'LANG'].includes(info.type)) return out;
   const cacheKey = `${info.domain}|${info.checkTable}`;
   const cached = codeTextCache.get(cacheKey) || new Map<string, string>();
   const missing = vals.filter(v => !cached.has(v));
@@ -178,6 +178,13 @@ export function eccCodeTexts(info: FieldInfo, values: string[]): Map<string, str
       for (const r of tx.rows || []) cached.set(String(r.DOMVALUE_L).trim(), String(r.DDTEXT || '').trim());
     }
     const stillMissing = vals.filter(v => !cached.has(v));
+    // Object status codes (JEST/JCDS STAT, domain J_STATUS) have no check table; SAP keeps their texts in TJ02T.
+    if (stillMissing.length && info.domain === 'J_STATUS') {
+      for (let i = 0; i < stillMissing.length; i += 60) {
+        const tx = read('TJ02T', ['ISTAT', 'TXT04', 'TXT30'], toOptionLines(`SPRAS = 'E' AND ISTAT IN ( ${stillMissing.slice(i, i + 60).map(quote).join(' , ')} )`), 1000);
+        for (const r of tx.rows || []) cached.set(String(r.ISTAT).trim(), [r.TXT04, r.TXT30].map(x => String(x || '').trim()).filter(Boolean).join(' \u2013 '));
+      }
+    }
     let checkTable = info.checkTable || '';
     if (stillMissing.length && !checkTable && info.domain) {
       const dom = read('DD01L', ['ENTITYTAB'], toOptionLines(`DOMNAME = ${quote(info.domain)} AND AS4LOCAL = 'A'`), 1);
@@ -257,8 +264,8 @@ export async function buildEccLiveDataReport(question: string, llm: Llm, onAgent
   try {
     plan = parseJson(await llm(
       `You plan read-only data access to SAP ECC with RFC_READ_TABLE, which reads ONE table per step (no joins, no SQL functions, no aggregates). Today is ${today()} (dates are YYYYMMDD strings). Use only the tables and fields listed. Reply with JSON only:
-{"title":"short report title","steps":[{"id":"s1","table":"TAB","fields":["F1","F2"],"where":[{"field":"F","op":"EQ|NE|GT|GE|LT|LE|LIKE|IN|BETWEEN","value":"x","values":["a"],"low":"a","high":"b"}],"maxRows":500,"linkFrom":{"step":"s0","field":"FIELD_IN_EARLIER_STEP","toField":"FIELD_IN_THIS_TABLE"}}],"present":{"step":"s1","groupBy":["F"],"sum":["AMOUNTFIELD"],"count":true,"sortBy":"F","descending":true,"top":20}}
-Rules: at most 4 steps; linkFrom restricts a later step to the values found in an earlier step (use it instead of joins); select only the fields needed (max 12 per step) and always include key fields needed for linking; never filter MANDT; LIKE uses % wildcards; maxRows between 1 and 5000; "present" says which step's rows to show and optional client-side grouping/summing/counting. When summing amounts (CURR fields) always add the currency field (WAERK/WAERS) to groupBy so currencies are never mixed. For revenue from VBRK exclude cancelled documents (FKSTO NE 'X') and cancellation documents (FKART NE 'S1' AND FKART NE 'S2'). When "present" groups/sums/counts, the agent reads ALL matching rows of that step (maxRows is ignored there), so keep that step's fields minimal.`,
+{"title":"short report title","steps":[{"id":"s1","table":"TAB","fields":["F1","F2"],"where":[{"field":"F","op":"EQ|NE|GT|GE|LT|LE|LIKE|IN|BETWEEN","value":"x","values":["a"],"low":"a","high":"b"}],"maxRows":500,"linkFrom":{"step":"s0","field":"FIELD_IN_EARLIER_STEP","toField":"FIELD_IN_THIS_TABLE"}}],"present":{"step":"s1","groupBy":["F"],"sum":["AMOUNTFIELD"],"count":true,"sortBy":"F","descending":true,"top":20,"labels":[{"field":"F","step":"s2","key":"KEYFIELD_IN_S2","text":"TEXTFIELD_IN_S2"}]}}
+Rules: at most 4 steps; linkFrom restricts a later step to the values found in an earlier step (use it instead of joins); select only the fields needed (max 12 per step) and always include key fields needed for linking; never filter MANDT; LIKE uses % wildcards; maxRows between 1 and 5000; "present" says which step's rows to show and optional client-side grouping/summing/counting. When summing amounts (CURR fields) always add the currency field (WAERK/WAERS) to groupBy so currencies are never mixed. For revenue from VBRK exclude cancelled documents (FKSTO NE 'X') and cancellation documents (FKART NE 'S1' AND FKART NE 'S2'). When "present" groups/sums/counts, the agent reads ALL matching rows of that step (maxRows is ignored there), so keep that step's fields minimal. "present.step" must be the step whose rows are counted/summed (e.g. for an order status overview: AUFK orders -> JEST statuses linked by OBJNR with INACT NE 'X', present on the JEST step grouped by STAT with count). To show names/texts for a grouped code, read the text or master table in another step (e.g. TJ02T with SPRAS = 'E', KNA1 for customer names) and reference it in present.labels. For LISTS of background jobs, IDocs or logs (not overviews, counts or breakdowns) where the question names no period, restrict to the last 30 days with a date filter (e.g. TBTCO SDLSTRTDT, EDIDC CREDAT) and mention that window in the title. Overviews, counts and breakdowns cover all data unless the question names a period.`,
       `Question: ${question}\n\nLive ECC tables and fields:\n${schemaText}`));
   } catch (e: any) { return fail(`The ECC Live Data Agent could not plan the reads: ${e?.message || e}`); }
 
@@ -266,7 +273,7 @@ Rules: at most 4 steps; linkFrom restricts a later step to the values found in a
   const results = new Map<string, Row[]>();
   const truncated: string[] = [];
   const executed: string[] = [];
-  const presented = plan.present || {};
+  const presented: Partial<NonNullable<Plan['present']>> = plan.present || {};
   try {
     for (const s of (plan.steps || []).slice(0, 4)) {
       const table = String(s.table || '').toUpperCase();
@@ -278,10 +285,13 @@ Rules: at most 4 steps; linkFrom restricts a later step to the values found in a
       if (presented.step === s.id && presented.sum?.length && schema.has('SHKZG') && !fields.includes('SHKZG')) fields.push('SHKZG');
       const baseConds: Condition[] = [...(s.where || [])].filter(c => String(c.field || '').toUpperCase() !== 'MANDT');
       // Totals/counts/rankings must cover every matching row, not a first page.
-      const aggregated = presented.step === s.id && Boolean(presented.groupBy?.length || presented.sum?.length || presented.count || presented.sortBy);
+      const aggregated = presented.step === s.id && Boolean(presented.groupBy?.length || presented.sum?.length || presented.count);
+      const sortedList = presented.step === s.id && !aggregated && Boolean(presented.sortBy);
+      // Linked steps are bounded by their value lists, so they are read completely as well; so are label (text) steps.
+      const complete = aggregated || Boolean(s.linkFrom) || Boolean(presented.labels?.some(l => l.step === s.id));
       const width = fields.reduce((a, f) => a + (schema.get(f)?.length || 0) + 1, 0);
-      const pageSize = aggregated ? (width <= 120 ? 20000 : width <= 250 ? 8000 : 2000) : 1000;
-      const max = aggregated ? 200000 : Math.min(Math.max(Number(s.maxRows) || 500, 1), 5000);
+      const pageSize = complete || sortedList ? (width <= 120 ? 20000 : width <= 250 ? 8000 : 2000) : 1000;
+      const max = complete ? 200000 : sortedList ? 20000 : Math.min(Math.max(Number(s.maxRows) || 500, 1), 5000);
       let chunks: Condition[][] = [baseConds];
       if (s.linkFrom) {
         const src = results.get(s.linkFrom.step) || [];
@@ -330,13 +340,6 @@ Rules: at most 4 steps; linkFrom restricts a later step to the values found in a
       groups.set(k, g);
     }
     rows = [...groups.values()].map(g => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, typeof v === 'number' ? String(+v.toFixed(2)) : v]))) as Row[];
-    // SAP's own texts for grouped code values (e.g. origin, document type).
-    for (const f of pres.groupBy.map(x => x.toUpperCase())) {
-      const info = presSchema?.get(f);
-      if (!info) continue;
-      const texts = eccCodeTexts(info, rows.map(r => r[f]));
-      if (texts.size) rows = rows.map(r => { const o: Row = {}; for (const [k, v] of Object.entries(r)) { o[k] = v; if (k === f) o[`${f}_TEXT`] = texts.get(String(v).trim()) || ''; } return o; });
-    }
     columns = Object.keys(rows[0] || {});
   }
   if (pres.sortBy) {
@@ -352,6 +355,22 @@ Rules: at most 4 steps; linkFrom restricts a later step to the values found in a
     for (const r of rows) { const k = r[curKey] || ''; if (!byCur.has(k)) byCur.set(k, []); byCur.get(k)!.push(r); }
     shown = [...byCur.values()].sort((a, b) => b.length - a.length).flatMap(g => g.slice(0, topN)).slice(0, 500);
   }
+  // Texts for the code values actually shown: explicit label steps from the plan, else SAP's own domain/check-table texts.
+  const labelFields = new Set<string>();
+  for (const l of (pres.labels || []).slice(0, 4)) {
+    const F = String(l.field || '').toUpperCase(), K = String(l.key || '').toUpperCase(), T = String(l.text || '').toUpperCase();
+    const map = new Map((results.get(l.step) || []).map(r => [String(r[K] || '').trim(), String(r[T] || '').trim()]));
+    if (!map.size || !columns.includes(F)) continue;
+    shown = shown.map(r => ({ ...r, [`${F}_TEXT`]: map.get(String(r[F] || '').trim()) || '' }));
+    labelFields.add(F);
+  }
+  for (const f of (pres.groupBy || []).map(x => x.toUpperCase()).filter(f => !labelFields.has(f))) {
+    const info = presSchema?.get(f);
+    if (!info) continue;
+    const texts = eccCodeTexts(info, shown.map(r => r[f]));
+    if (texts.size) shown = shown.map(r => ({ ...r, [`${f}_TEXT`]: texts.get(String(r[f] || '').trim()) || '' }));
+  }
+  if (shown.length) columns = [...new Set([...columns, ...Object.keys(shown[0])])];
   const fieldText = (f: string) => { for (const s of schemas.values()) { const i = s.get(f); if (i?.text) return `${i.text} (${f})`; } return f; };
   const sumOf = (rs: Row[], f: string) => String(+rs.reduce((a, r) => a + (isNaN(num(r[f])) ? 0 : signed(r, f, num(r[f]))), 0).toFixed(2));
   const sumFields = (pres.sum || []).map(f => f.toUpperCase()).filter(f => columns.includes(f));
@@ -374,7 +393,7 @@ Rules: at most 4 steps; linkFrom restricts a later step to the values found in a
   let answer = '';
   try {
     answer = (await llm(
-      'You are a senior SAP ECC consultant. Answer the question ONLY from the live ECC rows provided (read with RFC_READ_TABLE just now). Quote document numbers, amounts and dates exactly. Mention if results were truncated. Amounts in different currencies are NOT comparable: never rank or add them across currencies; when several currencies appear, rank within each currency (start with the currency that has the most rows) and say that no currency conversion was applied. Quantity totals over different materials can mix units of measure; say so when the rows carry no unit field. Code meanings: use ONLY the *_TEXT columns (the texts maintained in SAP); never guess what a code means. Amounts summed from tables with a debit/credit indicator (SHKZG) are signed: debit (S) positive, credit (H) negative; on vendor accounts a negative balance is an amount owed to the vendor. Only call results truncated when the "truncated" list is not empty. If the rows do not answer the question, say so and say which data is missing. Never invent values. Use short headings and bullet points; do not mention JSON.',
+      'You are a senior SAP ECC consultant. Answer the question ONLY from the live ECC rows provided (read with RFC_READ_TABLE just now). Quote document numbers, amounts and dates exactly. Mention if results were truncated. Amounts in different currencies are NOT comparable: never rank or add them across currencies; when several currencies appear, rank within each currency (start with the currency that has the most rows) and say that no currency conversion was applied. Quantity totals over different materials can mix units of measure; say so when the rows carry no unit field. Code meanings: use ONLY the *_TEXT columns (the texts maintained in SAP); if a code has no text, show the code alone and never add a meaning for it. Amounts summed from tables with a debit/credit indicator (SHKZG) are signed: debit (S) positive, credit (H) negative; on vendor accounts a negative balance is an amount owed to the vendor. Only call results truncated when the "truncated" list is not empty. If the rows do not answer the question, say so and say which data is missing. Never invent values. Use short headings and bullet points; do not mention JSON.',
       `Question: ${question}\n\nLive ECC data:\n${evidence}`)).trim();
   } catch { /* the table below is still shown */ }
   const note = `Live SAP ECC data read just now with RFC_READ_TABLE (client ${process.env.SAP_ECC_CLIENT || ''}). Reads: ${executed.join('; ')}.${truncated.length ? ` Limits: ${truncated.join('; ')}.` : ''} Grouping and totals are calculated from these rows.`;
