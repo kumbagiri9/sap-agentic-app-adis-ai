@@ -42,6 +42,7 @@ import {
   ConnectorStatusCard,
   McpRegistryCard,
   McpToolResultCard,
+  LocalAgentAnswerCard,
   McpTraceCard,
   IdocSummaryCard,
   IdocAnalysisCard,
@@ -1680,6 +1681,7 @@ const App: React.FC = () => {
             {result.type === 'connector_status' && <ConnectorStatusCard data={result.data} />}
             {result.type === 'mcp_discovery' && <McpRegistryCard data={result.data} />}
             {result.type === 'mcp_tool_result' && <McpToolResultCard data={result.data} />}
+            {result.type === 'local_agent_answer' && <LocalAgentAnswerCard data={result.data} />}
             {result.type === 'mcp_trace' && <McpTraceCard data={result.data} />}
             {result.type === 'idoc_summary' && <IdocSummaryCard data={result.data} />}
             {result.type === 'idoc_analysis' && <IdocAnalysisCard data={result.data} />}
@@ -2205,10 +2207,8 @@ const App: React.FC = () => {
                   </div>
                 </button>
                 <button 
-                  onClick={() => {
-                    setInput("Validate local.yaml configuration and refresh knowledge index for C:/sap.");
-                    handleSubmit(undefined, "Validate local.yaml configuration and refresh knowledge index for C:/sap.");
-                  }}
+                  onClick={() => window.dispatchEvent(new CustomEvent('open-system-admin', { detail: { tab: 'localagent' } }))}
+                  title="Configure local / network archive folders the Local AI Agent answers from"
                   className="flex items-center space-x-3 p-3 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-all text-left shadow-sm group"
                 >
                   <div className="w-8 h-8 bg-amber-50 text-amber-600 rounded-lg flex items-center justify-center group-hover:bg-amber-600 group-hover:text-white transition-colors">
@@ -2216,7 +2216,7 @@ const App: React.FC = () => {
                   </div>
                   <div className="flex flex-col">
                     <span className="text-[11px] font-black text-slate-800 uppercase tracking-tight">LOCAL AGENT</span>
-                    <span className="text-[9px] text-slate-400 font-bold">C:/sap Index Manager</span>
+                    <span className="text-[9px] text-slate-400 font-bold">Archive Folders &amp; File Q&amp;A</span>
                   </div>
                 </button>
               </div>

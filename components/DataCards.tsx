@@ -529,6 +529,35 @@ export const McpToolResultCard: React.FC<{ data: { server: string; tool: string;
   );
 };
 
+export const LocalAgentAnswerCard: React.FC<{ data: any }> = ({ data }) => {
+  if (!data) return null;
+  const sources: any[] = Array.isArray(data.sources) ? data.sources : [];
+  return (
+    <div className="bg-white border border-slate-200 rounded-2xl shadow-xl mb-6 overflow-hidden w-full">
+      <div className="p-4 bg-amber-600 flex justify-between items-center text-white">
+        <div className="flex items-center space-x-3">
+          <i className="fas fa-microchip"></i>
+          <span className="font-black text-[10px] uppercase tracking-widest">Local AI Agent · Archive Sources</span>
+        </div>
+        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('open-system-admin', { detail: { tab: 'localagent' } }))} className="text-[9px] font-black uppercase tracking-wider border border-white/60 rounded-lg px-2 py-1 hover:bg-white/10">Configure</button>
+      </div>
+      <div className="px-4 py-2 text-[10px] text-slate-500 border-b border-slate-100">
+        {data.documents ?? 0} document(s) indexed{data.folders?.length ? ` in ${data.folders.join(', ')}` : ''}{data.byKind && Object.keys(data.byKind).length ? ` · ${Object.entries(data.byKind).map(([k, n]) => `${k} ${n}`).join(' · ')}` : ''}
+      </div>
+      {sources.length ? (
+        <div className="divide-y divide-slate-100">
+          {sources.map((s: any) => (
+            <details key={s.n} className="px-4 py-2">
+              <summary className="cursor-pointer text-[11px] text-slate-700"><span className="font-black">[{s.n}] {s.file}</span> <span className="text-slate-400">{s.kind} · {s.locator} · {s.folder}</span></summary>
+              <pre className="mt-2 whitespace-pre-wrap text-[11px] text-slate-600 max-h-56 overflow-auto">{s.text}</pre>
+            </details>
+          ))}
+        </div>
+      ) : <div className="px-4 py-3 text-[11px] text-slate-500">No matching passages.</div>}
+    </div>
+  );
+};
+
 export const McpTraceCard: React.FC<{ data: MCPExecutionTrace[] }> = ({ data }) => {
   const safeData = Array.isArray(data) ? data : [];
   return (

@@ -44,6 +44,7 @@ async function startServer() {
   sapEccTableGateway.setLiveTableReader(nativeEccRfcTableReader);
   applySettingsToEnv();
   (await import("./services/platform/pluginHub")).applyPluginsToEnv();
+  (await import("./services/platform/localAgent")).startLocalAgent();
   const sapSystems = loadSapSystems();
   console.log(`[SAP SYSTEMS] ${sapSystems.map(s => `${s.id} (${s.type}, ${s.connectivity})`).join(', ') || 'none configured'}; default ${defaultSapSystemId() || '-'}`);
   import("./services/platform/mcpServers").then(async m => {
@@ -420,6 +421,7 @@ async function startServer() {
 
   registerSystemRoutes(app);
   registerAdminRoutes(app);
+  (await import("./services/platform/localAgentApi")).registerLocalAgentRoutes(app);
 
   app.get("/api/ecc/transactions", (req, res) => {
     const module = (req.query.module as string) || 'ALL';

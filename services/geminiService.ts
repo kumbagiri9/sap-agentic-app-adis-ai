@@ -5,7 +5,7 @@ import { GoogleGenAI, Type, FunctionDeclaration, GenerateContentResponse, Conten
 import { sapApi, RBAC_PROFILES, sapPlugin } from "./sapService";
 import { buildGuiScreenCard } from "./guiService";
 import { mcpHub } from "./mcpHubService";
-import { knowledgeService } from "./knowledgeService";
+import * as localAgent from "./platform/localAgent";
 import { expertAgents } from "./expertAgentsService";
 import { idocService } from "./idocService";
 import { s4MigrationService } from "./s4MigrationService";
@@ -484,7 +484,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'searchEnterpriseKnowledge',
-    description: 'SEARCH ONLY for company-specific historical documents (blueprints, design docs, SOPs). DO NOT use for standard SAP help or live system data.',
+    description: 'LOCAL AI AGENT: answer questions from the documents in the configured local/network archive folders (PDF, Word, Excel, CSV, JSON, XML, text, SAP IDoc files, EDI X12, EDIFACT). Use for questions about company files, archived IDocs/EDI messages or documents. DO NOT use for live SAP system data.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -495,12 +495,12 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'validateLocalKnowledgePath',
-    description: 'Check if the local directory path C:/sap is correctly configured and reachable.',
+    description: 'Check that the Local AI Agent archive folders are reachable from this server.',
     parameters: { type: Type.OBJECT, properties: {} }
   },
   {
     name: 'refreshLocalKnowledgeIndex',
-    description: 'Manually trigger a recursive scan, content extraction, and vector indexing of the local C:/sap directory.',
+    description: 'Re-scan the Local AI Agent archive folders and index new or changed files.',
     parameters: { type: Type.OBJECT, properties: {} }
   },
   {
@@ -14466,11 +14466,70 @@ export async function processSapQuery(
 }
 
 // Business scenarios, pasted-code explanations and solution designs answered before the module pipeline.
+// Explicit references to the archive (or to an indexed file name) route to the Local AI Agent; plain SAP questions do not.
+export function isLocalAgentQuestion(query: string): boolean {
+  const q = query.toLowerCase();
+  if (/^\s*local (ai )?agent\b/.test(q) || /\b(local (ai )?agent|local files?|local folders?|archive folders?|archived files?|network share|file share|my files|our files|in the archive)\b/.test(q)) return true;
+  if (!localAgent.hasIndexedDocuments()) return false;
+  if (localAgent.mentionsIndexedFile(query)) return true;
+  if (/\b(x12|edifact|edi files?|edi messages?|idoc files?|archived idocs?)\b/.test(q)) return true;
+  const format = /\b(pdfs?|csv|excel|spreadsheets?|xlsx?|word doc(ument)?s?|docx?|json|xml|txt|text files?)\b/.test(q);
+  const container = /\b(files?|documents?|sheets?|folders?|archive)\b/.test(q);
+  const authoring = /\b(generate|create|export|download|upload|write|convert)\b/.test(q);
+  return format && container && !authoring;
+}
+
+/** Local AI Agent: retrieve passages from the indexed archive and answer strictly from them. */
+export async function answerFromLocalFiles(query: string, userRole: UserRole, onAgentUpdate?: (agent: string, action: string) => void): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const question = query.replace(/^\s*local (ai )?agent\s*[:\-]?\s*/i, '').trim() || query;
+  const folders = localAgent.getLocalAgentConfig().folders.filter(f => f.enabled);
+  const inv = localAgent.inventory(userRole);
+  const make = (answer: string, sources: localAgent.SearchHit[] = []) => ({
+    text: answer,
+    toolResults: [{ type: 'local_agent_answer', toolName: 'localAgentSearch', agentName: 'Local AI Agent', data: { question, answer, sources: sources.map(s => ({ ...s, text: s.text.slice(0, 1200) })), documents: inv.documents, byKind: inv.byKind, folders: folders.map(f => f.label) } }]
+  });
+  if (!folders.length) return make('The Local AI Agent has no archive folders configured yet. An administrator can add local or network folders under System Administration > Local Agent.');
+  if (!inv.documents) return make(`The configured archive folders (${folders.map(f => f.path).join(', ')}) have no indexed documents you can access yet. Run "Re-index" under System Administration > Local Agent, then ask again.`);
+
+  const hits = localAgent.search(question, userRole, 10);
+  const wantsCatalog = /\b(idocs?|x12|edifact|edi|messages?|how many|count|list all|which (files|documents))\b/i.test(question);
+  const catalog = wantsCatalog ? localAgent.documentCatalog(userRole) : '';
+  onAgentUpdate?.('Local AI Agent', `Found ${hits.length} relevant passage(s) across ${inv.documents} indexed document(s)${catalog ? ' plus the EDI/IDoc catalogue' : ''}.`);
+  if (!hits.length && !catalog) {
+    return make(`I searched ${inv.documents} indexed document(s) in ${folders.map(f => f.label).join(', ')} and found nothing that matches this question. Try naming the file, document number, partner or a key term that appears in the files.`);
+  }
+
+  const context = [
+    `Indexed archive: ${inv.documents} document(s) (${Object.entries(inv.byKind).map(([k, n]) => `${k}: ${n}`).join(', ')}).`,
+    catalog ? `Catalogue of every IDoc / EDI message found in the files:\n${catalog}` : '',
+    ...hits.map(h => `[${h.n}] ${h.file} (${h.kind}, ${h.locator}, folder ${h.folder})\n${h.text}`)
+  ].filter(Boolean).join('\n\n');
+  try {
+    const resp = await generateContentWithFallback({
+      model: 'gemini-3.1-flash-lite',
+      contents: [{ role: 'user', parts: [{ text: `Question: ${question}\n\nArchive excerpts:\n${context}` }] }],
+      config: {
+        systemInstruction: `You are the Local AI Agent for ${userRole}. Answer ONLY from the archive excerpts and catalogue provided. Cite sources inline as [n] with the file name. Quote document numbers, amounts, dates and partner IDs exactly as written. For totals or counts use the sheet "Column statistics" or the catalogue when present and say what they cover. If the excerpts do not contain the answer, say so plainly and name what is missing — never guess or use outside knowledge for facts about these files. Use short headings, bullet points or a markdown table where helpful.`,
+        maxOutputTokens: 4096
+      }
+    });
+    const answer = (resp.text || '').trim();
+    return make(answer || 'The model returned no answer for these excerpts; the matching passages are listed below.', hits);
+  } catch (e: any) {
+    return make(`The language model could not be reached (${e?.message || e}). The matching passages from the files are listed below.`, hits);
+  }
+}
+
 async function runPreRoutedScenario(
   query: string, backendTarget: SapBackendTarget, onAgentUpdate?: (agent: string, action: string) => void,
   userRole?: UserRole, history: Message[] = []
 ): Promise<{ text: string; toolResults: ToolResult[] } | null> {
   try {
+    if (isLocalAgentQuestion(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', 'Matched a question about files in the Local Agent archive folders.');
+      onAgentUpdate?.('Local AI Agent', 'Searching the indexed archive files...');
+      return await answerFromLocalFiles(query, userRole || ('Functional Consultant' as UserRole), onAgentUpdate);
+    }
     const pasted = extractPastedAbapCode(query);
     if (pasted && /\b(what does|explain|walk me through|review|analy[sz]e|what is this)\b/i.test(query.slice(0, Math.max(200, query.indexOf(pasted))))) {
       onAgentUpdate?.('Intent + Entity Resolution', 'Matched explanation of pasted ABAP source code.');
@@ -18743,13 +18802,16 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
             resultData = await expertAgents.getConnectorStatuses();
             type = 'connector_status';
           } else if (call.name === 'validateLocalKnowledgePath') {
-            onAgentUpdate?.(AGENTS.KNOWLEDGE_CONNECTOR.name, "Validating local path C:/sap...");
-            resultData = knowledgeService.validateLocalPath();
+            onAgentUpdate?.(AGENTS.KNOWLEDGE_CONNECTOR.name, "Checking the Local AI Agent archive folders...");
+            const folders = localAgent.getLocalAgentConfig().folders;
+            const checks = await Promise.all(folders.map(async f => ({ folder: f.label, path: f.path, enabled: f.enabled, ...(await localAgent.testFolderAccess(f.path, f.recursive)) })));
+            resultData = { success: folders.length > 0 && checks.every(c => c.ok || !c.enabled), message: folders.length ? checks.map(c => `${c.folder}: ${c.message}`).join(' ') : 'No Local Agent folders are configured yet (System Administration > Local Agent).', folders: checks };
             type = 'mcp_action';
             persona = AGENTS.KNOWLEDGE_CONNECTOR.name;
           } else if (call.name === 'refreshLocalKnowledgeIndex') {
-            onAgentUpdate?.(AGENTS.INGESTION.name, "Scanning C:/sap recursively and building embeddings...");
-            resultData = await knowledgeService.refreshLocalIndex();
+            onAgentUpdate?.(AGENTS.INGESTION.name, "Scanning the Local AI Agent folders for new or changed files...");
+            const st = await localAgent.reindex(false);
+            resultData = { success: !st.message?.startsWith('Indexing stopped'), message: st.message, parsed: st.parsed, unchanged: st.unchanged, failed: st.failed, removed: st.removed };
             type = 'mcp_action';
             persona = AGENTS.INGESTION.name;
           } else if (call.name === 'sapCRUDOperation') {
@@ -18851,10 +18913,11 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
             };
             type = 'download_doc';
           } else if (call.name === 'searchEnterpriseKnowledge') {
-            onAgentUpdate?.(AGENTS.RAG.name, "Executing secure multi-cloud retrieval...");
-            resultData = await knowledgeService.searchKnowledge(call.args.query as string, userRole);
-            type = 'kb_search';
-            persona = AGENTS.RAG.name;
+            onAgentUpdate?.('Local AI Agent', "Searching the archive folders...");
+            const la = await answerFromLocalFiles(String(call.args.query || query), userRole);
+            resultData = la.toolResults[0]?.data;
+            type = 'local_agent_answer';
+            persona = 'Local AI Agent';
           } else if (call.name === 'getMcpRegistry') {
             onAgentUpdate?.(AGENTS.ORCHESTRATOR.name, "Discovering dynamic tools...");
             resultData = mcpHub.getRegistry();
@@ -21143,7 +21206,7 @@ If the image is unclear or unreadable, say so plainly and ask for a clearer imag
     }
 
     const usedSimulatedTool = toolResults.some(r => isSimulatedTool(r.toolName));
-    const noLiveAnswer = !response.text && !retriedImageText && !liveDataSummary && !knowledgeText && !mcpText;
+    const noLiveAnswer = !response.text && !retriedImageText && !liveDataSummary && !knowledgeText && !mcpText && !toolResults.some(r => r.type === 'local_agent_answer');
     if (backendTarget !== 'ECC' && !(images && images.length > 0) && (noLiveAnswer || usedSimulatedTool)) {
       const recovered = await recoverWithLiveIntelligence(query, onAgentUpdate);
       if (recovered) return recovered;
@@ -21158,7 +21221,7 @@ If the image is unclear or unreadable, say so plainly and ask for a clearer imag
     }
 
     return {
-      text: response.text || retriedImageText || knowledgeText || mcpText || liveDataSummary || (liveToolError
+      text: response.text || retriedImageText || knowledgeText || mcpText || toolResults.find(r => r.type === 'local_agent_answer')?.data?.answer || liveDataSummary || (liveToolError
         ? `Live SAP request could not be completed: ${liveToolError}`
         : (images && images.length > 0
           ? 'The vision model returned an empty analysis for this image on two attempts, with no error reported. This can happen with very large, low-resolution, or unusual image formats. Please try re-uploading a clearer screenshot (PNG/JPG) or resend your question.'

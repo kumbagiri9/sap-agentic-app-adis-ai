@@ -3,12 +3,13 @@ import { createPortal } from 'react-dom';
 import { api, Card, Check, Input, Select, Btn, ResultLine, secretPlaceholder, type Result } from './adminUi';
 import { McpServersPanel } from './McpServersPanel';
 import { PluginHubPanel } from './PluginHubPanel';
+import { LocalAgentPanel } from './LocalAgentPanel';
 
-export type AdminTab = 'ldap' | 'sap' | 'ecc' | 'mcp' | 'plugins' | 'local' | 'ai';
+export type AdminTab = 'ldap' | 'sap' | 'ecc' | 'mcp' | 'plugins' | 'localagent' | 'local' | 'ai';
 type Tab = AdminTab;
 const TABS: { id: Tab; label: string }[] = [
   { id: 'ldap', label: 'LDAP + Bootstrap' }, { id: 'sap', label: 'SAP Connection' }, { id: 'ecc', label: 'ECC' }, { id: 'mcp', label: 'MCP Servers' },
-  { id: 'plugins', label: 'Plugin Hub' }, { id: 'local', label: 'Local' }, { id: 'ai', label: 'AI Model' }
+  { id: 'plugins', label: 'Plugin Hub' }, { id: 'localagent', label: 'Local Agent' }, { id: 'local', label: 'Local' }, { id: 'ai', label: 'AI Model' }
 ];
 
 type SystemForm = {
@@ -272,11 +273,12 @@ const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void;
 
           {settings && tab === 'mcp' && <McpServersPanel focus={focus} />}
 
+          {settings && tab === 'localagent' && <LocalAgentPanel />}
+
           {settings && tab === 'local' && (
             <Card title="Local settings">
-              <Input value={settings.local.knowledgePath} onChange={v => upd('local.knowledgePath', v)} placeholder="Local knowledge folder (e.g. C:/sap or /data/knowledge)" />
               <Input value={String(settings.local.auditRetentionDays)} onChange={v => upd('local.auditRetentionDays', Number(v) || 0)} placeholder="Audit log retention (days)" />
-              <div className="text-[11px] text-slate-500">Applied after a restart.</div>
+              <div className="text-[11px] text-slate-500">Applied after a restart. Document folders are managed on the Local Agent tab.</div>
             </Card>
           )}
 
@@ -306,7 +308,7 @@ const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void;
             <button type="button" className="text-[11px] text-slate-500 underline" onClick={() => run('logout', async () => { await api('/api/admin/logout', { method: 'POST' }); await load(); })}>Sign out</button>
             <div className="flex gap-2">
               <Btn onClick={onClose}>Cancel</Btn>
-              {tab !== 'sap' && tab !== 'mcp' && tab !== 'plugins' && <Btn primary disabled={busy === 'save'} onClick={saveSettings}>Save Settings</Btn>}
+              {tab !== 'sap' && tab !== 'mcp' && tab !== 'plugins' && tab !== 'localagent' && <Btn primary disabled={busy === 'save'} onClick={saveSettings}>Save Settings</Btn>}
             </div>
           </div>
           <ResultLine r={results.save || null} />

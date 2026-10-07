@@ -43,3 +43,5 @@ config/app-settings.json
 config/systems.json
 config/mcp-servers.json
 config/plugins.json
+config/local-agent.json
+config/local-agent-index.json

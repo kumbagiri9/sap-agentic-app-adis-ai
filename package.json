@@ -21,13 +21,17 @@
     "jspdf-autotable": "^5.0.8",
     "ldapts": "^7.4.0",
     "lucide-react": "^1.16.0",
+    "mammoth": "^1.13.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "react-markdown": "^10.1.0",
     "recharts": "^3.8.1",
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.6.0",
-    "undici": "^7.30.0"
+    "undici": "^7.30.0",
+    "unpdf": "^1.8.1",
+    "word-extractor": "^1.0.4",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "overrides": {
     "node-domexception": "file:./node-domexception"

@@ -179,22 +179,6 @@ const PLUGINS: PluginDef[] = [
       const spaces = ((await res.json()) as any).value || [];
       return { ok: true, message: 'Authenticated against the consumption catalog.', details: [['Tenant', trimUrl(v.tenantUrl)], ['Spaces visible', spaces.map((s: any) => s.name).join(', ') || '(none)']] };
     }
-  },
-  {
-    id: 'local_knowledge', label: 'Local knowledge folder', category: 'Knowledge', description: 'Folder of documents indexed for retrieval on this server.',
-    fields: [{ key: 'path', label: 'Folder path', type: 'text', env: 'LOCAL_KNOWLEDGE_PATH', placeholder: 'C:/sap or /data/knowledge', required: true }],
-    test: async v => {
-      if (!fs.existsSync(v.path) || !fs.statSync(v.path).isDirectory()) return { ok: false, message: `Folder "${v.path}" does not exist on this server.` };
-      let files = 0;
-      const walk = (dir: string, depth: number) => {
-        if (files >= 10_000 || depth > 8) return;
-        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-          if (e.isDirectory()) walk(path.join(dir, e.name), depth + 1); else files++;
-        }
-      };
-      try { walk(v.path, 0); } catch (e: any) { return { ok: false, message: `Folder is not readable: ${e?.message || e}` }; }
-      return { ok: true, message: 'Folder readable.', details: [['Path', v.path], ['Files', files >= 10_000 ? '10,000+' : String(files)]] };
-    }
   }
 ];
 
@@ -299,10 +283,18 @@ export async function getConnectorHubStatuses(maxAgeMs = 60_000) {
   const { testSapConnection } = await import('./systemsApi');
   const sapRows = await Promise.all(listSapSystems().map(async s => ({ s, r: await testSapConnection(s) })));
   const { listMcpServers, getMcpStatus } = await import('./mcpServers');
+  const la = await import('./localAgent');
+  const laStats = la.folderStats();
+  const laRows = await Promise.all(la.getLocalAgentConfig().folders.map(async f => {
+    const access = f.enabled ? await la.testFolderAccess(f.path, false) : null;
+    const st = laStats.find(s => s.id === f.id);
+    return { id: f.id, target: 'localagent', platform: `Local Agent: ${f.label}`, category: 'Archive folder', enabled: f.enabled, status: !f.enabled ? 'Disabled' : access?.ok ? 'Connected' : 'Error', lastSync: new Date().toISOString(), message: `${f.path} — ${access ? access.message : 'disabled'} ${st ? `${st.documents} document(s) indexed.` : ''}`.trim() };
+  }));
   const label = (st: PluginStatus['state']) => st === 'connected' ? 'Connected' : st === 'error' ? 'Error' : st === 'disabled' ? 'Disabled' : 'Not configured';
   return [
     ...sapRows.map(({ s, r }) => ({ id: s.id, target: 'sap', platform: `SAP ${s.id}`, category: s.type, enabled: true, status: r.success ? 'Connected' : 'Error', lastSync: new Date().toISOString(), message: r.message })),
     ...pluginRows.map(({ p, st }) => ({ id: p.id, target: 'plugins', platform: p.label, category: p.category, enabled: st.state !== 'disabled', status: label(st.state), lastSync: st.checkedAt, message: st.message })),
+    ...laRows,
     ...listMcpServers().filter(m => !m.builtin).map(m => {
       const st = getMcpStatus(m.id);
       return { id: m.id, target: 'mcp', platform: `MCP: ${m.name}`, category: 'MCP server', enabled: m.enabled, status: !m.enabled ? 'Disabled' : st.state === 'connected' ? 'Connected' : st.state === 'error' ? 'Error' : 'Not checked', lastSync: st.checkedAt, message: st.message };
