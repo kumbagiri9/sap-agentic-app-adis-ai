@@ -2,6 +2,9 @@
 // or the HTTP SOAP-RFC endpoint /sap/bc/soap/rfc that works on any OS) and guards against repeated
 // failed logons, which SAP counts towards locking the technical user.
 import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { spawnSync } from 'child_process';
 import type { LiveSapTableRead, LiveSapTableReader, TableColumnMetadata } from './eccTableGateway';
 import { nativeEccRfcTableReader } from './eccNativeRfcReader';
@@ -91,14 +94,85 @@ export const soapEccRfcTableReader: LiveSapTableReader = request => {
   return { rows, fields: meta, executionLatencyMs: Date.now() - startedAt, eccHost: process.env.SAP_ECC_HOST || '' } satisfies LiveSapTableRead;
 };
 
+const fittingFieldsCache = new Map<string, string[]>();
+// RFC_READ_TABLE rows are limited to 512 characters: the table's own DD03L fields, in table order, up to that width.
+function fieldsFittingRowBuffer(table: string, client: string, transport: LiveSapTableReader): string[] {
+  const t = table.toUpperCase();
+  const cached = fittingFieldsCache.get(t);
+  if (cached) return cached;
+  const dd = transport({ table: 'DD03L', fields: ['FIELDNAME', 'DATATYPE', 'LENG', 'POSITION'], options: [`TABNAME = '${t.replace(/'/g, "''")}' AND AS4LOCAL = 'A'`], rowCount: 999, rowSkip: 0, client } as ReadRequest);
+  const extra: Record<string, number> = { CURR: 4, QUAN: 4, DEC: 4, INT1: 3, INT2: 3, INT4: 3, FLTP: 10, PREC: 4 };
+  const out: string[] = [];
+  let width = 0;
+  for (const r of [...dd.rows].sort((a: any, b: any) => Number(a.POSITION) - Number(b.POSITION)) as any[]) {
+    const name = String(r.FIELDNAME || '').trim();
+    if (!name || name.startsWith('.') || out.includes(name)) continue;
+    // +1: RFC_READ_TABLE places one separator position after every field.
+    const w = (Number(r.LENG) || 0) + 1 + (extra[String(r.DATATYPE).trim()] || 0);
+    if (width + w > 500) break;
+    width += w; out.push(name);
+  }
+  if (out.length) fittingFieldsCache.set(t, out);
+  return out;
+}
+
+const verifiedCredentials = new Set<string>();
+const CREDENTIAL_REASON = /name or password|too many failed|locked|validity|password logon no longer possible|initial password|password (has )?expired|RFC_NO_AUTHORITY|no rfc authori/i;
+
+// The SAP GUI bridge reports every refused logon as a bare "status 8"; re-run once with an RFC trace to read SAP's reason.
+function tracedRetry(request: ReadRequest, transport: LiveSapTableReader): { read?: LiveSapTableRead; reason: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc_rfc_trace_'));
+  const saved = { RFC_TRACE: process.env.RFC_TRACE, RFC_TRACE_DIR: process.env.RFC_TRACE_DIR };
+  process.env.RFC_TRACE = '1'; process.env.RFC_TRACE_DIR = dir;
+  try {
+    return { read: transport(request), reason: '' };
+  } catch {
+    let reason = '';
+    for (const f of fs.readdirSync(dir)) {
+      const m = fs.readFileSync(path.join(dir, f), 'latin1').match(/RfcABAPMessageException:.*?Message: ([^\r\n]+)/);
+      if (m) { reason = m[1].trim(); break; }
+    }
+    return { reason };
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** Reader installed into the table gateway: selected transport + logon protection. */
 export const eccLiveTableReader: LiveSapTableReader = request => {
   const state = eccLogonState();
   if (state.blocked) {
     throw new Error(`[LIVE SAP REQUIRED] ECC logon is currently failing (${state.reason}). To avoid locking SAP user ${process.env.SAP_ECC_USER || ''}, no new logon is attempted until ${state.until} or until the ECC credentials change.`);
   }
+  const transport = eccConnector() === 'soap' ? soapEccRfcTableReader : nativeEccRfcTableReader;
+  const key = credentialKey();
+  const read = (req: ReadRequest) => {
+    try {
+      return transport(req);
+    } catch (e: any) {
+      const message = String(e?.message || e);
+      // Credentials that already logged on in this process: a bare status 8 may be transient, so check SAP's reason once.
+      if (!/connection status 8/i.test(message) || !verifiedCredentials.has(key)) throw e;
+      const retry = tracedRetry(req, transport);
+      if (retry.read) return retry.read;
+      if (retry.reason && !CREDENTIAL_REASON.test(retry.reason)) throw new Error(`[LIVE SAP REQUIRED] ECC RFC logon was refused: ${retry.reason}`);
+      throw new Error(retry.reason ? `${message}: ${retry.reason}` : message);
+    }
+  };
   try {
-    return (eccConnector() === 'soap' ? soapEccRfcTableReader : nativeEccRfcTableReader)(request as ReadRequest);
+    let result: LiveSapTableRead;
+    try {
+      result = read(request as ReadRequest);
+    } catch (e: any) {
+      // "All fields" on a wide table: re-read the leading fields that fit the RFC_READ_TABLE row.
+      if (request.fields.length || !/DATA_BUFFER_EXCEEDED|DATA_OFFSET_TOO_LARGE/.test(String(e?.message || e))) throw e;
+      const fields = fieldsFittingRowBuffer(request.table, request.client, transport);
+      if (!fields.length) throw e;
+      result = read({ ...(request as ReadRequest), fields });
+    }
+    verifiedCredentials.add(key);
+    return result;
   } catch (e: any) {
     const message = String(e?.message || e);
     if (LOGON_FAILURE.test(message)) {

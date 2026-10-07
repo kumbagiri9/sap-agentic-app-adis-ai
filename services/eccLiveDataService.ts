@@ -129,7 +129,7 @@ function buildWhere(conds: Condition[], fields: Map<string, FieldInfo>): string 
     const f = String(c.field || '').toUpperCase();
     if (!fields.has(f)) throw new Error(`Field ${f} does not exist in this table.`);
     const op = String(c.op || 'EQ').toUpperCase();
-    if (op === 'IN') { const vs = (c.values || []).slice(0, 60); if (!vs.length) throw new Error(`Empty IN list for ${f}.`); return `${f} IN (${vs.map(quote).join(',')})`; }
+    if (op === 'IN') { const vs = (c.values || []).slice(0, 60); if (!vs.length) throw new Error(`Empty IN list for ${f}.`); return `${f} IN ( ${vs.map(quote).join(' , ')} )`; }
     if (op === 'BETWEEN') return `${f} BETWEEN ${quote(c.low || '')} AND ${quote(c.high || '')}`;
     const sym: Record<string, string> = { EQ: '=', NE: '<>', GT: '>', GE: '>=', LT: '<', LE: '<=', LIKE: 'LIKE' };
     if (!sym[op]) throw new Error(`Operator ${op} is not allowed.`);
@@ -169,7 +169,7 @@ function fitRowBuffer(fields: string[], schema: Map<string, FieldInfo>): string[
   for (const f of fields) {
     const info = schema.get(f);
     if (!info) continue;
-    const w = info.length + (NUMERIC.has(info.type) ? 4 : 0);
+    const w = info.length + 1 + (NUMERIC.has(info.type) ? 4 : 0);
     if (width + w > 500) continue;
     width += w; out.push(f);
   }

@@ -14396,6 +14396,24 @@ async function recoverWithLiveIntelligence(query: string, onAgentUpdate?: (agent
   return null;
 }
 
+const S4_ONLY_TOOL_NAMES = new Set(['queryLiveS8HOData', 'generateSalesOrderAnalyticsReport', 'queryUniversalJournalACDOCA']);
+const toolResultHasData = (r: ToolResult): boolean => {
+  if (!r || r.type === 'error' || r.type === 'fico_service_unavailable' || r.data == null) return false;
+  if (Array.isArray(r.data)) return r.data.length > 0;
+  if (typeof r.data !== 'object') return true;
+  const arrays = Object.values(r.data).filter(Array.isArray) as unknown[][];
+  return arrays.length ? arrays.some(a => a.length > 0) : Object.keys(r.data).length > 0;
+};
+/** ECC mode: the answer came from S/4, is empty, or is an unrelated IDoc list for a non-IDoc question. */
+function needsEccLiveRecovery(query: string, result: { text: string; toolResults: ToolResult[] }): boolean {
+  const trs = result.toolResults || [];
+  if (trs.some(r => S4_ONLY_TOOL_NAMES.has(String(r.toolName)) || r.type === 'hana_db_intelligence_report')) return true;
+  const withData = trs.filter(toolResultHasData);
+  if (!withData.length) return !result.text?.trim() || /^Live SAP (response returned no text|request could not be completed)/i.test(result.text.trim());
+  const idocOnly = withData.every(r => /idoc/i.test(`${r.type} ${r.toolName}`));
+  return idocOnly && !/\b(idocs?|edi|ale|message types?|edidc|edids|status (5\d|6\d|[0-4]\d))\b/i.test(query);
+}
+
 export async function processSapQuery(
   query: string,
   userRole: UserRole,
@@ -14406,6 +14424,11 @@ export async function processSapQuery(
 ): Promise<{ text: string; toolResults: ToolResult[] }> {
   const result = await processSapQueryRouted(query, userRole, history, onAgentUpdate, images, backendTarget);
   if ((result as any).preRouted) return result;
+  if (backendTarget === 'ECC' && !(images && images.length > 0) && needsEccLiveRecovery(query, result)) {
+    onAgentUpdate?.('Agent Router', 'The answer did not come from live ECC data for this question \u2014 routing to the SAP ECC Live Data Agent...');
+    const eccLive = await runEccLiveDataAgent(query, onAgentUpdate);
+    if (eccLive.toolResults[0]?.type !== 'error') return eccLive;
+  }
   const n = normalizeSdPrompt(query);
   // "Generate a report ..." on any module/topic: always end with a KPI dashboard built from live rows for the asked period.
   if (backendTarget !== 'ECC' && !(images && images.length > 0) && isReportRequest(n)) {
