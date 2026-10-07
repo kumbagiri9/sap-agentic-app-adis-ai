@@ -266,8 +266,11 @@ const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void;
               <div className="text-[11px] text-slate-500">RFC needs the SAP NetWeaver RFC SDK on this server and a technical user with S_RFC + table read authorizations. Gateway/SOAP need the service activated in SICF/SOAMANAGER. Changes apply after a restart.</div>
               <div className="flex gap-2 items-center">
                 <Btn disabled={busy === 'ecc'} onClick={() => run('ecc', async () => { const r = await api('/api/admin/ecc/test', { method: 'POST', body: JSON.stringify(settings.ecc) }); setResult('ecc', r); })}>Test network reachability</Btn>
+                <Btn disabled={busy === 'eccLogon'} onClick={() => run('eccLogon', async () => { const r = await api('/api/admin/ecc/logon-test', { method: 'POST' }); setResult('eccLogon', { ok: r.ok, message: r.message }); })}>Test logon (one attempt)</Btn>
                 <ResultLine r={results.ecc || null} />
               </div>
+              <ResultLine r={results.eccLogon || null} />
+              <div className="text-[11px] text-slate-500">The logon test uses the running configuration and makes a single attempt; after a failed logon the app pauses ECC logons for 10 minutes so the SAP user is not locked.</div>
             </Card>
           )}
 

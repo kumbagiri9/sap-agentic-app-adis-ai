@@ -6,7 +6,7 @@ import { createProxyMiddleware } from "http-proxy-middleware";
 import { idocService } from "./services/idocService";
 import { eccService } from "./services/eccService";
 import { sapEccTableGateway } from "./services/eccTableGateway";
-import { nativeEccRfcTableReader } from "./services/eccNativeRfcReader";
+import { eccLiveTableReader } from "./services/eccLiveConnector";
 import { loadSapSystems } from "./services/platform/sapSystemsConfig";
 import { sapSystemMiddleware } from "./services/platform/sapContext";
 import { sapGatewayHandler } from "./services/platform/sapGateway";
@@ -41,7 +41,7 @@ async function startServer() {
     console.warn("[ENV] Statically parsing local .env file failed. Handled by framework environment mapping.");
   }
 
-  sapEccTableGateway.setLiveTableReader(nativeEccRfcTableReader);
+  sapEccTableGateway.setLiveTableReader(eccLiveTableReader);
   applySettingsToEnv();
   (await import("./services/platform/pluginHub")).applyPluginsToEnv();
   (await import("./services/platform/localAgent")).startLocalAgent();
@@ -394,6 +394,10 @@ async function startServer() {
 
   app.get("/api/ecc/ping", async (req, res) => {
     const result = await eccService.verifyLiveConnection();
+    const { eccLogonState } = await import("./services/eccLiveConnector");
+    const logon = eccLogonState();
+    // A reachable server is not "connected" while SAP is rejecting the configured logon.
+    if (logon.blocked) return res.json({ ...result, success: false, message: `ECC server reachable, but logon is failing: ${logon.reason}` });
     res.json(result);
   });
 

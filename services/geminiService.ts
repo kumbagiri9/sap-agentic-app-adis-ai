@@ -3702,6 +3702,11 @@ const sapTools: FunctionDeclaration[] = [
     parameters: { type: Type.OBJECT, properties: {} }
   },
   {
+    name: 'queryEccLiveData',
+    description: 'LIVE SAP ECC 6.0 DATA AGENT (all functional modules): answers any ECC business question that the dedicated ECC tools do not cover - FI open/cleared items, customer/vendor balances and aging, G/L totals, assets, CO cost centers and actual costs, MM purchasing (POs, requisitions, info records, source lists, PO history), stock and valuation, goods movements, PP planned/production orders, BOMs, reservations, QM inspection lots/usage decisions/notifications, PM orders/notifications/equipment, HR organizational assignment, WM bins/quants/transfer orders, Basis jobs/transports/RFC destinations, IDocs. Reads live ECC tables with RFC_READ_TABLE after validating them against the live data dictionary. Never returns mock data.',
+    parameters: { type: Type.OBJECT, properties: { question: { type: Type.STRING, description: 'The full business question in natural language.' } }, required: ['question'] }
+  },
+  {
     name: 'sap_discover_metadata',
     description: 'DYNAMIC SAP ECC METADATA DISCOVERY (The Explorer): Queries Data Dictionary tables DD02T (table catalog), DD03L (field structures), and TFDIR (function module registry) in real-time. Discovers any SAP ECC table, field, check table, or RFC for any module (SD, MM, FI, CO, PP, HR, etc.) without manual interface coding.',
     parameters: {
@@ -14466,6 +14471,18 @@ export async function processSapQuery(
 }
 
 // Business scenarios, pasted-code explanations and solution designs answered before the module pipeline.
+/** SAP ECC Live Data Agent: live RFC_READ_TABLE answers for ECC modules without a dedicated ECC tool. */
+export async function runEccLiveDataAgent(question: string, onAgentUpdate?: (agent: string, action: string) => void): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const { buildEccLiveDataReport } = await import('./eccLiveDataService');
+  const llm = async (systemInstruction: string, prompt: string) => {
+    const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096 } });
+    return (resp.text || '').trim();
+  };
+  const r = await buildEccLiveDataReport(question, llm, onAgentUpdate);
+  if (r.toolResults[0]) r.toolResults[0] = { ...r.toolResults[0], toolName: 'queryEccLiveData', data: { ...r.toolResults[0].data, answer: r.text } };
+  return r;
+}
+
 // Explicit references to the archive (or to an indexed file name) route to the Local AI Agent; plain SAP questions do not.
 export function isLocalAgentQuestion(query: string): boolean {
   const q = query.toLowerCase();
@@ -14671,6 +14688,7 @@ async function processSapQueryCore(
         return false;
       }
       const isEccSpecific = name.toLowerCase().includes('ecc') || name.startsWith('sap_');
+      if (name === 'queryEccLiveData' && backendTarget !== 'ECC') return false;
       const isS4Specific = name.startsWith('s4_') || name.includes('S8H') || name.includes('UniversalJournal') || name.includes('Cvi') || name.includes('Fico') || name.includes('Pp') || name.includes('Mm') || name.includes('Ewm') || name.includes('Mdg') || name.includes('Qm') || name.includes('Pm') || name.includes('Tm') || name.includes('Ariba') || name.includes('S4Migration');
       
       if (backendTarget === 'ECC') {
@@ -20801,6 +20819,11 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
             resultData = eccService.getInspectionLots({ plant: call.args.plant as string, material: call.args.material as string });
             type = 'ecc_table_data';
             persona = AGENTS.ECC_AGENT.name;
+          } else if (call.name === 'queryEccLiveData') {
+            const eccLive = await runEccLiveDataAgent(String(call.args.question || query), onAgentUpdate);
+            resultData = eccLive.toolResults[0]?.data;
+            type = eccLive.toolResults[0]?.type || 'error';
+            persona = 'SAP ECC Live Data Agent';
           } else if (call.name === 'queryEccEquipmentList') {
             onAgentUpdate?.(AGENTS.ECC_AGENT.name, "Querying live SAP ECC 6.0 Equipment Master (EQUI) from Client 800...");
             resultData = eccService.getEquipmentList();
@@ -21207,6 +21230,11 @@ If the image is unclear or unreadable, say so plainly and ask for a clearer imag
 
     const usedSimulatedTool = toolResults.some(r => isSimulatedTool(r.toolName));
     const noLiveAnswer = !response.text && !retriedImageText && !liveDataSummary && !knowledgeText && !mcpText && !toolResults.some(r => r.type === 'local_agent_answer');
+    // ECC mode: questions no ECC tool answered go to the ECC Live Data Agent (live RFC_READ_TABLE reads).
+    if (backendTarget === 'ECC' && !(images && images.length > 0) && noLiveAnswer && !toolResults.some(r => r.toolName === 'queryEccLiveData')) {
+      const eccLive = await runEccLiveDataAgent(query, onAgentUpdate);
+      if (eccLive.toolResults[0]?.type !== 'error') return eccLive;
+    }
     if (backendTarget !== 'ECC' && !(images && images.length > 0) && (noLiveAnswer || usedSimulatedTool)) {
       const recovered = await recoverWithLiveIntelligence(query, onAgentUpdate);
       if (recovered) return recovered;
@@ -21221,7 +21249,7 @@ If the image is unclear or unreadable, say so plainly and ask for a clearer imag
     }
 
     return {
-      text: response.text || retriedImageText || knowledgeText || mcpText || toolResults.find(r => r.type === 'local_agent_answer')?.data?.answer || liveDataSummary || (liveToolError
+      text: response.text || retriedImageText || knowledgeText || mcpText || toolResults.find(r => r.type === 'local_agent_answer')?.data?.answer || toolResults.find(r => r.toolName === 'queryEccLiveData' && r.type !== 'error')?.data?.answer || liveDataSummary || (liveToolError
         ? `Live SAP request could not be completed: ${liveToolError}`
         : (images && images.length > 0
           ? 'The vision model returned an empty analysis for this image on two attempts, with no error reported. This can happen with very large, low-resolution, or unusual image formats. Please try re-uploading a clearer screenshot (PNG/JPG) or resend your question.'

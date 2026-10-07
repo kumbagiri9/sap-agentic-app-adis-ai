@@ -1,0 +1,305 @@
+// Server-only ECC Live Data Agent: answers questions for every ECC functional module by reading live ECC
+// tables through RFC_READ_TABLE (via the existing safety gateway). ECC 6.0 on NW 7.40 has no ADT SQL, so
+// joins and aggregations are done here from single-table reads. Table and field names are validated against
+// the live data dictionary (DD03L) before any read; every value shown comes from the ECC system.
+import { sapEccTableGateway } from './eccTableGateway';
+
+type Llm = (systemInstruction: string, prompt: string) => Promise<string>;
+type Row = Record<string, string>;
+type FieldInfo = { name: string; key: boolean; type: string; length: number; decimals: number; text: string };
+type Condition = { field: string; op: string; value?: string; values?: string[]; low?: string; high?: string };
+type Step = { id: string; table: string; fields: string[]; where?: Condition[]; maxRows?: number; linkFrom?: { step: string; field: string; toField: string } };
+type Plan = { steps: Step[]; present?: { step: string; groupBy?: string[]; sum?: string[]; count?: boolean; sortBy?: string; descending?: boolean; top?: number } ; title?: string };
+
+// SAP standard ECC tables per module (dictionary knowledge only; their existence and fields are checked live).
+const ECC_TABLE_CATALOG: Record<string, string> = {
+  VBAK: 'SD sales document header (order, quotation, return: VBELN, AUART type, ERDAT created, KUNNR sold-to, NETWR value, WAERK, VKORG, LIFSK delivery block, FAKSK billing block)',
+  VBAP: 'SD sales document item (VBELN, POSNR, MATNR, KWMENG qty, NETWR, WERKS plant, ABGRU rejection reason)',
+  VBEP: 'SD schedule line (VBELN, POSNR, EDATU delivery date, WMENG/BMENG ordered/confirmed qty)',
+  VBUK: 'SD document header status (VBELN, GBSTK overall, LFSTK delivery, FKSTK billing, CMGST credit status)',
+  VBUP: 'SD document item status (VBELN, POSNR, LFSTA delivery, FKSTA billing, GBSTA overall)',
+  VBFA: 'SD document flow (VBELV preceding doc, VBELN subsequent doc, VBTYP_N category)',
+  LIKP: 'Delivery header (VBELN, LFDAT delivery date, WADAT_IST actual goods issue, KUNNR ship-to, VSTEL)',
+  LIPS: 'Delivery item (VBELN, POSNR, MATNR, LFIMG qty, VGBEL reference order)',
+  VBRK: 'Billing document header (VBELN, FKART type, FKDAT date, KUNAG payer, NETWR, WAERK, RFBSK posting status)',
+  VBRP: 'Billing document item (VBELN, POSNR, MATNR, FKIMG qty, NETWR, AUBEL sales order)',
+  KNA1: 'Customer master general (KUNNR, NAME1, ORT01 city, LAND1 country, SPERR posting block)',
+  KNVV: 'Customer sales area data (KUNNR, VKORG, VTWEG, SPART, KDGRP)',
+  KNB1: 'Customer company code data (KUNNR, BUKRS, AKONT recon account, ZTERM payment terms)',
+  MARA: 'Material master general (MATNR, MTART type, MATKL group, MEINS unit, ERSDA created, LVORM deletion flag)',
+  MAKT: 'Material description (MATNR, SPRAS language, MAKTX text)',
+  MARC: 'Material plant data (MATNR, WERKS, DISMM MRP type, EISBE safety stock, BESKZ procurement type, MINBE reorder point)',
+  MARD: 'Material storage location stock (MATNR, WERKS, LGORT, LABST unrestricted, INSME quality, SPEME blocked)',
+  MBEW: 'Material valuation (MATNR, BWKEY, VPRSV price control, STPRS standard price, VERPR moving price, LBKUM total stock, SALK3 stock value)',
+  EKKO: 'Purchasing document header (EBELN, BSART type, LIFNR vendor, BEDAT doc date, EKORG, BUKRS, FRGKE release status)',
+  EKPO: 'Purchasing document item (EBELN, EBELP, MATNR, MENGE qty, NETPR price, NETWR, WERKS, ELIKZ delivery completed, LOEKZ deleted)',
+  EKET: 'PO schedule line (EBELN, EBELP, EINDT delivery date, MENGE, WEMNG received qty)',
+  EKBE: 'PO history (EBELN, EBELP, VGABE event 1=GR 2=invoice, BUDAT, MENGE, DMBTR)',
+  EBAN: 'Purchase requisition (BANFN, BNFPO, MATNR, MENGE, BADAT, EBELN assigned PO, FRGKZ release)',
+  EINA: 'Purchasing info record general (INFNR, MATNR, LIFNR)',
+  EINE: 'Purchasing info record org data (INFNR, EKORG, WERKS, NETPR, APLFZ planned delivery days)',
+  EORD: 'Source list (MATNR, WERKS, LIFNR, VDATU/BDATU validity)',
+  LFA1: 'Vendor master general (LIFNR, NAME1, ORT01, LAND1, SPERR posting block, SPERM purchasing block)',
+  LFB1: 'Vendor company code data (LIFNR, BUKRS, AKONT, ZTERM)',
+  MKPF: 'Material document header (MBLNR, MJAHR, BUDAT posting date, USNAM)',
+  MSEG: 'Material document item (MBLNR, MJAHR, ZEILE, BWART movement type, MATNR, WERKS, LGORT, MENGE, DMBTR, KUNNR, LIFNR, EBELN)',
+  T001: 'Company codes (BUKRS, BUTXT name, WAERS currency, LAND1)',
+  T001W: 'Plants (WERKS, NAME1, BWKEY)',
+  BKPF: 'Accounting document header (BUKRS, BELNR, GJAHR, BLART type, BUDAT posting date, BLDAT, USNAM, WAERS, XBLNR reference)',
+  BSEG: 'Accounting document line item (BUKRS, BELNR, GJAHR, BUZEI, KOART account type, HKONT G/L, KUNNR, LIFNR, DMBTR amount, SHKZG debit/credit, KOSTL cost center)',
+  BSID: 'Customer open items (BUKRS, KUNNR, BELNR, GJAHR, BUDAT, ZFBDT baseline date, ZBD1T days, DMBTR, SHKZG)',
+  BSAD: 'Customer cleared items (BUKRS, KUNNR, BELNR, AUGDT clearing date, DMBTR)',
+  BSIK: 'Vendor open items (BUKRS, LIFNR, BELNR, GJAHR, BUDAT, ZFBDT, ZBD1T, DMBTR, SHKZG, ZLSPR payment block)',
+  BSAK: 'Vendor cleared items (BUKRS, LIFNR, BELNR, AUGDT clearing date, AUGBL clearing doc, DMBTR)',
+  BSIS: 'G/L open items (BUKRS, HKONT, BELNR, BUDAT, DMBTR, SHKZG)',
+  SKA1: 'G/L account chart of accounts (KTOPL, SAKNR, XBILK balance sheet flag, GVTYP P&L type)',
+  SKAT: 'G/L account text (SPRAS, KTOPL, SAKNR, TXT50)',
+  SKB1: 'G/L account company code (BUKRS, SAKNR, WAERS, XOPVW open item managed)',
+  GLT0: 'G/L account totals classic (RLDNR, BUKRS, RYEAR, RACCT, DRCRK, HSLVT carry-forward, HSL01..HSL16 period amounts)',
+  FAGLFLEXT: 'New G/L totals (RLDNR, RBUKRS, RYEAR, RACCT, RCNTR cost center, PRCTR, HSLVT, HSL01..HSL16)',
+  ANLA: 'Asset master (BUKRS, ANLN1, ANLKL asset class, AKTIV capitalized on, TXT50)',
+  ANLC: 'Asset values per year (BUKRS, ANLN1, GJAHR, AFABE area, KANSW acquisition value, KNAFA accumulated depreciation)',
+  CSKS: 'Cost center master (KOKRS, KOSTL, DATBI valid to, KOSAR category, VERAK responsible, PRCTR)',
+  CSKT: 'Cost center text (SPRAS, KOKRS, KOSTL, KTEXT)',
+  CEPC: 'Profit center master (PRCTR, KOKRS, DATBI, VERAK)',
+  COSP: 'CO totals external postings (OBJNR, GJAHR, WRTTP value type 04=actual 01=plan, KSTAR cost element, WKG001..WKG016 period amounts)',
+  COSS: 'CO totals internal postings (OBJNR, GJAHR, WRTTP, KSTAR, WKG001..WKG016)',
+  AUFK: 'Order master all order types (AUFNR, AUART type, AUTYP category 10=PP 30=PM, ERDAT, KTEXT, WERKS, OBJNR)',
+  AFKO: 'Production order header (AUFNR, GSTRP planned start, GLTRP planned finish, GAMNG target qty, PLNBEZ material, GMEIN unit)',
+  AFPO: 'Production order item (AUFNR, MATNR, PSMNG qty, WEMNG delivered qty, DWERK plant)',
+  AFVC: 'Order operations (AUFPL, APLZL, VORNR, ARBID work center id, LTXA1 text)',
+  RESB: 'Reservations / dependent requirements (RSNUM, RSPOS, MATNR, WERKS, BDMNG required, ENMNG withdrawn, BDTER requirement date, AUFNR)',
+  PLAF: 'Planned orders (PLNUM, MATNR, PLWRK plant, GSMNG qty, PSTTR start, PEDTR finish)',
+  MAST: 'Material to BOM link (MATNR, WERKS, STLAN usage, STLNR)',
+  STKO: 'BOM header (STLTY, STLNR, STLAL, BMENG base qty)',
+  STPO: 'BOM item (STLTY, STLNR, STLKN, IDNRK component, MENGE, MEINS)',
+  CRHD: 'Work center header (OBJID, ARBPL work center, WERKS, VERWE category)',
+  QALS: 'Inspection lot (PRUEFLOS, MATNR, WERK, ART inspection type, HERKUNFT origin, ENSTEHDAT created, LOSMENGE lot qty)',
+  QAVE: 'Usage decision (PRUEFLOS, VCODE decision code, VDATUM decision date, VAEDATUM)',
+  QMEL: 'Quality/maintenance notification (QMNUM, QMART type, QMTXT text, ERDAT, MATNR, LIFNUM vendor, KUNUM customer, EQUNR equipment, PRIOK priority)',
+  QMFE: 'Notification defect items (QMNUM, FENUM, FECOD defect code, FEGRP code group)',
+  EQUI: 'Equipment master (EQUNR, EQTYP, EQART object type, ERDAT, MATNR, SERGE serial number, HERST manufacturer)',
+  EQKT: 'Equipment text (EQUNR, SPRAS, EQKTX)',
+  IFLOT: 'Functional location (TPLNR, FLTYP, ERDAT)',
+  AFIH: 'Maintenance order header (AUFNR, EQUNR, TPLNR, ILART activity type, PRIOK priority, QMNUM notification)',
+  MPOS: 'Maintenance item (WAPOS, WARPL plan, EQUNR, TPLNR)',
+  MPLA: 'Maintenance plan (WARPL, WPTXT text, MPTYP)',
+  PA0000: 'HR actions (PERNR, BEGDA, ENDDA, MASSN action, STAT2 employment status)',
+  PA0001: 'HR organizational assignment (PERNR, BEGDA, ENDDA, BUKRS, WERKS personnel area, PERSG group, PERSK subgroup, ORGEH org unit, PLANS position, KOSTL, ENAME name)',
+  HRP1000: 'HR org objects (PLVAR, OTYPE O/S/C, OBJID, BEGDA, ENDDA, STEXT name)',
+  LAGP: 'WM storage bins (LGNUM, LGTYP, LGPLA, KZLER empty flag, SKZUA blocked for removal, SKZUE blocked for putaway)',
+  LQUA: 'WM quants (LGNUM, LQNUM, MATNR, WERKS, LGTYP, LGPLA, GESME total qty, VERME available qty)',
+  LTAK: 'WM transfer order header (LGNUM, TANUM, BWLVS movement type, BDATU created, KQUIT confirmed flag)',
+  LTAP: 'WM transfer order item (LGNUM, TANUM, TAPOS, MATNR, VSOLM qty, PQUIT confirmed)',
+  TBTCO: 'Background jobs (JOBNAME, JOBCOUNT, STATUS A=aborted F=finished R=running S=released P=scheduled, SDLSTRTDT start date, SDLUNAME user)',
+  TBTCP: 'Background job steps (JOBNAME, JOBCOUNT, STEPCOUNT, PROGNAME, AUTHCKNAM)',
+  E070: 'Transport requests (TRKORR, TRFUNCTION, TRSTATUS, AS4USER owner, AS4DATE)',
+  E07T: 'Transport request texts (TRKORR, LANGU, AS4TEXT)',
+  TSTC: 'Transaction codes (TCODE, PGMNA program)',
+  TSTCT: 'Transaction code texts (SPRSL, TCODE, TTEXT)',
+  AGR_DEFINE: 'Role definitions (AGR_NAME, PARENT_AGR, CREATE_USR, CREATE_DAT, CHANGE_DAT)',
+  AGR_TEXTS: 'Role texts (AGR_NAME, SPRAS, TEXT)',
+  RFCDES: 'RFC destinations (RFCDEST, RFCTYPE)',
+  EDIDC: 'IDoc control records (DOCNUM, STATUS, DIRECT, MESTYP, CREDAT, SNDPRN, RCVPRN)',
+  EDIDS: 'IDoc status records (DOCNUM, STATUS, LOGDAT, STATXT)',
+  T000: 'Clients (MANDT, MTEXT)'
+};
+
+const today = () => { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; };
+const read = (table: string, fields: string[], whereLines: string[], rowCount: number, rowSkip = 0) =>
+  sapEccTableGateway.readTable({ table, fields, filters: whereLines, rowCount, rowSkip }) as any;
+
+const quote = (v: string) => `'${String(v).replace(/'/g, "''")}'`;
+const NAME = /^[A-Z0-9_/]{1,30}$/;
+
+// RFC_READ_TABLE OPTIONS lines are limited to 72 characters; split on spaces outside literals.
+function toOptionLines(where: string): string[] {
+  const lines: string[] = [];
+  let cur = '';
+  for (const tok of where.match(/'(?:[^']|'')*'|\S+/g) || []) {
+    if (tok.length > 72) throw new Error('A filter value is too long for RFC_READ_TABLE.');
+    if ((cur ? cur.length + 1 : 0) + tok.length > 72) { lines.push(cur); cur = tok; } else cur = cur ? `${cur} ${tok}` : tok;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+function buildWhere(conds: Condition[], fields: Map<string, FieldInfo>): string {
+  return conds.map(c => {
+    const f = String(c.field || '').toUpperCase();
+    if (!fields.has(f)) throw new Error(`Field ${f} does not exist in this table.`);
+    const op = String(c.op || 'EQ').toUpperCase();
+    if (op === 'IN') { const vs = (c.values || []).slice(0, 60); if (!vs.length) throw new Error(`Empty IN list for ${f}.`); return `${f} IN (${vs.map(quote).join(',')})`; }
+    if (op === 'BETWEEN') return `${f} BETWEEN ${quote(c.low || '')} AND ${quote(c.high || '')}`;
+    const sym: Record<string, string> = { EQ: '=', NE: '<>', GT: '>', GE: '>=', LT: '<', LE: '<=', LIKE: 'LIKE' };
+    if (!sym[op]) throw new Error(`Operator ${op} is not allowed.`);
+    return `${f} ${sym[op]} ${quote(c.value ?? '')}`;
+  }).join(' AND ');
+}
+
+const schemaCache = new Map<string, { at: number; fields: Map<string, FieldInfo> }>();
+
+/** Live field list of an ECC table from DD03L (+ short texts from DD04T). */
+export function eccTableSchema(table: string): Map<string, FieldInfo> {
+  const t = table.toUpperCase();
+  const cached = schemaCache.get(t);
+  if (cached && Date.now() - cached.at < 3_600_000) return cached.fields;
+  const dd = read('DD03L', ['FIELDNAME', 'KEYFLAG', 'ROLLNAME', 'DATATYPE', 'LENG', 'DECIMALS', 'POSITION'], toOptionLines(`TABNAME = ${quote(t)} AND AS4LOCAL = 'A'`), 500);
+  const rows: Row[] = (dd.rows || []).filter((r: Row) => r.FIELDNAME && !r.FIELDNAME.startsWith('.'));
+  if (!rows.length) throw new Error(`Table ${t} does not exist in this ECC system (no active DD03L entries).`);
+  rows.sort((a, b) => Number(a.POSITION) - Number(b.POSITION));
+  const texts = new Map<string, string>();
+  const rolls = [...new Set(rows.map(r => r.ROLLNAME).filter(Boolean))];
+  for (let i = 0; i < rolls.length; i += 40) {
+    try {
+      const tx = read('DD04T', ['ROLLNAME', 'SCRTEXT_M'], toOptionLines(`DDLANGUAGE = 'E' AND AS4LOCAL = 'A' AND ROLLNAME IN (${rolls.slice(i, i + 40).map(quote).join(',')})`), 1000);
+      (tx.rows || []).forEach((r: Row) => texts.set(r.ROLLNAME, r.SCRTEXT_M));
+    } catch { /* texts are optional */ }
+  }
+  const fields = new Map<string, FieldInfo>(rows.map(r => [r.FIELDNAME, { name: r.FIELDNAME, key: r.KEYFLAG === 'X', type: r.DATATYPE, length: Number(r.LENG) || 0, decimals: Number(r.DECIMALS) || 0, text: texts.get(r.ROLLNAME) || '' }]));
+  schemaCache.set(t, { at: Date.now(), fields });
+  return fields;
+}
+
+const NUMERIC = new Set(['CURR', 'QUAN', 'DEC', 'INT1', 'INT2', 'INT4', 'FLTP', 'PREC']);
+// RFC_READ_TABLE rows are limited to 512 characters; keep requested fields within that width.
+function fitRowBuffer(fields: string[], schema: Map<string, FieldInfo>): string[] {
+  let width = 0;
+  const out: string[] = [];
+  for (const f of fields) {
+    const info = schema.get(f);
+    if (!info) continue;
+    const w = info.length + (NUMERIC.has(info.type) ? 4 : 0);
+    if (width + w > 500) continue;
+    width += w; out.push(f);
+  }
+  return out;
+}
+
+const parseJson = (text: string) => { const m = text.match(/\{[\s\S]*\}/); if (!m) throw new Error('The planner returned no JSON.'); return JSON.parse(m[0]); };
+const num = (v: string) => { const s = String(v || '').trim(); const neg = s.endsWith('-'); const n = Number(s.replace(/-$/, '').replace(/,/g, '')); return Number.isFinite(n) ? (neg ? -n : n) : NaN; };
+
+export type EccLiveReport = { text: string; toolResults: any[] };
+
+export async function buildEccLiveDataReport(question: string, llm: Llm, onAgentUpdate?: (agent: string, action: string) => void): Promise<EccLiveReport> {
+  const agent = 'SAP ECC Live Data Agent';
+  const fail = (message: string): EccLiveReport => ({ text: message, toolResults: [{ type: 'error', toolName: 'eccLiveData', agentName: agent, data: { error: message } }] });
+
+  // 1. Pick candidate tables from the ECC dictionary catalogue.
+  onAgentUpdate?.(agent, 'Selecting the ECC tables that hold this information...');
+  const catalog = Object.entries(ECC_TABLE_CATALOG).map(([t, d]) => `${t}: ${d}`).join('\n');
+  let tables: string[];
+  try {
+    const pick = parseJson(await llm(
+      'You map a business question about an SAP ECC 6.0 system to the standard ECC database tables that hold the answer. Reply with JSON only: {"tables":["TAB1","TAB2"]} using at most 4 table names from the catalogue, most important first. If none fits, reply {"tables":[]}.',
+      `Question: ${question}\n\nECC table catalogue:\n${catalog}`));
+    tables = (pick.tables || []).map((t: string) => String(t).toUpperCase()).filter((t: string) => ECC_TABLE_CATALOG[t]).slice(0, 4);
+  } catch (e: any) { return fail(`The ECC Live Data Agent could not plan this question: ${e?.message || e}`); }
+  if (!tables.length) return fail('This question does not map to an ECC table that this agent can read (no matching ECC module table).');
+
+  // 2. Live schema for the chosen tables.
+  onAgentUpdate?.(agent, `Reading the live data dictionary (DD03L) for ${tables.join(', ')}...`);
+  const schemas = new Map<string, Map<string, FieldInfo>>();
+  for (const t of tables) {
+    try { schemas.set(t, eccTableSchema(t)); }
+    catch (e: any) { if (/LIVE SAP REQUIRED|logon|authority|SAFETY|DENY/i.test(String(e?.message))) return fail(String(e?.message || e)); }
+  }
+  if (!schemas.size) return fail(`None of the tables ${tables.join(', ')} exist in this ECC system.`);
+  const schemaText = [...schemas].map(([t, f]) => `${t} (${ECC_TABLE_CATALOG[t]}):\n` + [...f.values()].slice(0, 120).map(x => `  ${x.name}${x.key ? ' [key]' : ''} ${x.type}(${x.length}${x.decimals ? `,${x.decimals}` : ''}) ${x.text}`).join('\n')).join('\n\n');
+
+  // 3. Plan the reads.
+  onAgentUpdate?.(agent, 'Planning the live RFC_READ_TABLE reads...');
+  let plan: Plan;
+  try {
+    plan = parseJson(await llm(
+      `You plan read-only data access to SAP ECC with RFC_READ_TABLE, which reads ONE table per step (no joins, no SQL functions, no aggregates). Today is ${today()} (dates are YYYYMMDD strings). Use only the tables and fields listed. Reply with JSON only:
+{"title":"short report title","steps":[{"id":"s1","table":"TAB","fields":["F1","F2"],"where":[{"field":"F","op":"EQ|NE|GT|GE|LT|LE|LIKE|IN|BETWEEN","value":"x","values":["a"],"low":"a","high":"b"}],"maxRows":500,"linkFrom":{"step":"s0","field":"FIELD_IN_EARLIER_STEP","toField":"FIELD_IN_THIS_TABLE"}}],"present":{"step":"s1","groupBy":["F"],"sum":["AMOUNTFIELD"],"count":true,"sortBy":"F","descending":true,"top":20}}
+Rules: at most 4 steps; linkFrom restricts a later step to the values found in an earlier step (use it instead of joins); select only the fields needed (max 12 per step) and always include key fields needed for linking; never filter MANDT; LIKE uses % wildcards; maxRows between 1 and 5000; "present" says which step's rows to show and optional client-side grouping/summing/counting.`,
+      `Question: ${question}\n\nLive ECC tables and fields:\n${schemaText}`));
+  } catch (e: any) { return fail(`The ECC Live Data Agent could not plan the reads: ${e?.message || e}`); }
+
+  // 4. Validate and execute.
+  const results = new Map<string, Row[]>();
+  const truncated: string[] = [];
+  const executed: string[] = [];
+  try {
+    for (const s of (plan.steps || []).slice(0, 4)) {
+      const table = String(s.table || '').toUpperCase();
+      const schema = schemas.get(table);
+      if (!schema || !NAME.test(table)) throw new Error(`The plan used table ${table}, which was not validated against the live dictionary.`);
+      const fields = fitRowBuffer([...new Set((s.fields || []).map(f => String(f).toUpperCase()).filter(f => schema.has(f) && f !== 'MANDT'))].slice(0, 12), schema);
+      if (!fields.length) throw new Error(`No valid fields were selected for ${table}.`);
+      const conds: Condition[] = [...(s.where || [])].filter(c => String(c.field || '').toUpperCase() !== 'MANDT');
+      if (s.linkFrom) {
+        const src = results.get(s.linkFrom.step) || [];
+        const vals = [...new Set(src.map(r => r[String(s.linkFrom!.field).toUpperCase()]).filter(Boolean))];
+        if (!vals.length) { results.set(s.id, []); executed.push(`${table}: skipped (no linked values from ${s.linkFrom.step})`); continue; }
+        if (vals.length > 60) truncated.push(`${table} was read for the first 60 of ${vals.length} linked values`);
+        conds.push({ field: s.linkFrom.toField, op: 'IN', values: vals.slice(0, 60) });
+      }
+      const where = buildWhere(conds, schema);
+      const lines = where ? toOptionLines(where) : [];
+      const max = Math.min(Math.max(Number(s.maxRows) || 500, 1), 5000);
+      onAgentUpdate?.(agent, `RFC_READ_TABLE ${table} [${fields.join(', ')}]${where ? ` WHERE ${where.slice(0, 160)}` : ''}`);
+      const rows: Row[] = [];
+      for (let skip = 0; skip < max; skip += 1000) {
+        const page = read(table, fields, lines, Math.min(1000, max - skip), skip);
+        rows.push(...(page.rows || []));
+        if ((page.rows || []).length < Math.min(1000, max - skip)) break;
+      }
+      if (rows.length >= max) truncated.push(`${table} stopped at ${max} rows`);
+      results.set(s.id, rows);
+      executed.push(`${table}: ${rows.length} row(s)${where ? ` where ${where.slice(0, 200)}` : ''}`);
+    }
+  } catch (e: any) {
+    return fail(String(e?.message || e).startsWith('[') ? String(e.message) : `ECC live read failed: ${e?.message || e}`);
+  }
+
+  // 5. Present (client-side grouping/aggregation over the live rows).
+  const pres = plan.present || { step: plan.steps?.[plan.steps.length - 1]?.id || 's1' };
+  let rows = results.get(pres.step) || [...results.values()].pop() || [];
+  let columns = rows.length ? Object.keys(rows[0]) : [];
+  if (pres.groupBy?.length && rows.length) {
+    const groups = new Map<string, Record<string, any>>();
+    for (const r of rows) {
+      const k = pres.groupBy.map(g => r[g.toUpperCase()] ?? '').join('|');
+      const g = groups.get(k) || Object.fromEntries([...pres.groupBy.map(f => [f.toUpperCase(), r[f.toUpperCase()] ?? '']), ...(pres.count ? [['COUNT', 0]] : []), ...(pres.sum || []).map(f => [f.toUpperCase(), 0])]);
+      if (pres.count) g.COUNT++;
+      for (const f of pres.sum || []) { const n = num(r[f.toUpperCase()]); if (!isNaN(n)) g[f.toUpperCase()] += n; }
+      groups.set(k, g);
+    }
+    rows = [...groups.values()].map(g => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, typeof v === 'number' ? String(+v.toFixed(2)) : v]))) as Row[];
+    columns = Object.keys(rows[0] || {});
+  }
+  if (pres.sortBy) {
+    const key = pres.sortBy.toUpperCase();
+    rows = [...rows].sort((a, b) => { const x = num(a[key]), y = num(b[key]); const c = !isNaN(x) && !isNaN(y) ? x - y : String(a[key] || '').localeCompare(String(b[key] || '')); return pres.descending ? -c : c; });
+  }
+  const shown = rows.slice(0, Math.min(Math.max(Number(pres.top) || 200, 1), 500));
+  const fieldText = (f: string) => { for (const s of schemas.values()) { const i = s.get(f); if (i?.text) return `${i.text} (${f})`; } return f; };
+  const totals = (pres.sum || []).map(f => f.toUpperCase()).filter(f => columns.includes(f)).map(f => ({ label: `Total ${fieldText(f)}`, value: String(+rows.reduce((a, r) => a + (isNaN(num(r[f])) ? 0 : num(r[f])), 0).toFixed(2)) }));
+
+  // 6. Grounded answer.
+  onAgentUpdate?.(agent, 'Composing the answer from the live ECC rows...');
+  const evidence = JSON.stringify({ reads: executed, truncated, rowCount: rows.length, rows: shown.slice(0, 80) }).slice(0, 30_000);
+  let answer = '';
+  try {
+    answer = (await llm(
+      'You are a senior SAP ECC consultant. Answer the question ONLY from the live ECC rows provided (read with RFC_READ_TABLE just now). Quote document numbers, amounts and dates exactly. Mention if results were truncated. If the rows do not answer the question, say so and say which data is missing. Never invent values. Use short headings and bullet points; do not mention JSON.',
+      `Question: ${question}\n\nLive ECC data:\n${evidence}`)).trim();
+  } catch { /* the table below is still shown */ }
+  const note = `Live SAP ECC data read just now with RFC_READ_TABLE (client ${process.env.SAP_ECC_CLIENT || ''}). Reads: ${executed.join('; ')}.${truncated.length ? ` Limits: ${truncated.join('; ')}.` : ''} Grouping and totals are calculated from these rows.`;
+  return {
+    text: answer || `Live ECC read returned ${rows.length} row(s).`,
+    toolResults: [{
+      type: 'mm_live_report', toolName: 'eccLiveData', agentName: agent,
+      data: {
+        reportTitle: plan.title || 'SAP ECC Live Data',
+        summaryStats: [{ label: 'Rows', value: String(rows.length) }, { label: 'Tables read', value: [...new Set(executed.map(e => e.split(':')[0]))].join(', ') }, ...totals],
+        columns: columns.map(c => ({ key: c, label: c === 'COUNT' ? 'Count' : fieldText(c) })),
+        rows: shown,
+        note
+      }
+    }]
+  };
+}

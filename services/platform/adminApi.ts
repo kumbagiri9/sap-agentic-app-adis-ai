@@ -209,6 +209,11 @@ export function registerAdminRoutes(app: Express) {
     res.json(await tcpReachable(host, port));
   });
 
+  app.post('/api/admin/ecc/logon-test', requireAdmin, async (_req, res) => {
+    const { testEccLogon, eccLogonState } = await import('../eccLiveConnector');
+    res.json({ ...testEccLogon(), state: eccLogonState() });
+  });
+
   const mcpView = async (id: string) => {
     const s = getMcpServer(id)!;
     const { mcpHub } = await import('../mcpHubService');
