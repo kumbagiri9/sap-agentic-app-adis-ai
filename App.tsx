@@ -197,6 +197,7 @@ import {
 import { S4MigrationDashboardCard } from './components/S4MigrationCards';
 import { SapSystemSelector } from './components/SapSystemSelector';
 import { SystemAdministrationModal } from './components/SystemAdministrationModal';
+import { SapMindsLogo } from './components/SapMindsLogo';
 import { getSelectedSapSystemId, loadSapSystems } from './services/platform/sapSystemClient';
 import { activeSapSystem, sapFioriBase, sapWebguiBase } from './services/platform/sapSystems';
 import { ProcessMiningCard } from './components/ProcessMiningCard';
@@ -2671,14 +2672,7 @@ const App: React.FC = () => {
               <i className="fas fa-bars"></i>
             </button>
             <div className="flex items-center space-x-3">
-              <svg className="w-8 h-5 md:w-10 md:h-6" viewBox="0 0 100 60" fill="none">
-                <path d="M0 0H100V38L62 60H0V0Z" fill="#008FD3"/>
-                <text x="5" y="42" fill="white" style={{ fontWeight: 900, fontSize: '38px' }}>SAP</text>
-              </svg>
-              <div className="flex flex-col">
-                <h1 className="font-black text-xs md:text-sm uppercase tracking-tighter text-[#002f5a]">ADI AI AGENTIC</h1>
-                <span className="text-[8px] text-slate-400 font-bold uppercase tracking-widest">Active: {currentUserRole}</span>
-              </div>
+              <SapMindsLogo subtitle={`Active: ${currentUserRole}`} />
             </div>
           </div>
           <div className="flex items-center space-x-2 md:space-x-4">
