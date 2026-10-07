@@ -1,3 +1,4 @@
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
 // SAP TM Autonomous Actions Engine — live embedded S/4HANA TM write actions with human-approval
 // gating, mirroring the SD/FICO/EWM Autonomous Actions pattern. Real exhaustive live probing
 // (full IWFND V2+V4 catalog sweep, documented in geminiService.ts's TM section header comment)
@@ -80,20 +81,20 @@ const DAS_CARRIER_ACCESS_BASE = 'scwm/DAS_CARRIER_ACCESS_SRV';
 // helper — same proven pattern (GET $metadata with x-csrf-token: fetch, then POST with that
 // token + cookies), just with the correct base path.
 async function writeDasCarrierAccess(entitySet: string, payload: Record<string, any>): Promise<any> {
-  const username = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const username = sapUser();
+  const password = sapPassword();
   if (!username || !password) return { success: false, error: '[LIVE SAP REQUIRED] SAP S/4HANA credentials are not configured.' };
   const base64Encode = (str: string) => { try { return btoa(str); } catch (e) { return typeof Buffer !== 'undefined' ? Buffer.from(str).toString('base64') : str; } };
   const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
-  const host = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+  const host = sapOrigin();
   try {
-    const metadataUrl = `${host}/sap/opu/odata/${DAS_CARRIER_ACCESS_BASE}/$metadata?sap-client=100`;
+    const metadataUrl = `${host}/sap/opu/odata/${DAS_CARRIER_ACCESS_BASE}/$metadata?sap-client=${sapClient()}`;
     const headRes = await fetch(metadataUrl, { method: 'GET', headers: { 'Authorization': authString, 'x-csrf-token': 'fetch' } });
     if (!headRes.ok && headRes.status !== 200) return { success: false, error: `Failed to establish CSRF session: HTTP ${headRes.status} ${headRes.statusText}` };
     const csrfToken = headRes.headers.get('x-csrf-token') || '';
     const rawCookies = headRes.headers.getSetCookie ? headRes.headers.getSetCookie() : [headRes.headers.get('set-cookie')];
     const cookieHeader = (rawCookies || []).filter(Boolean).map((c: string) => c.split(';')[0]).join('; ');
-    const url = `${host}/sap/opu/odata/${DAS_CARRIER_ACCESS_BASE}/${entitySet}?sap-client=100`;
+    const url = `${host}/sap/opu/odata/${DAS_CARRIER_ACCESS_BASE}/${entitySet}?sap-client=${sapClient()}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Authorization': authString, 'Content-Type': 'application/json', 'Accept': 'application/json', 'x-csrf-token': csrfToken, 'Cookie': cookieHeader },

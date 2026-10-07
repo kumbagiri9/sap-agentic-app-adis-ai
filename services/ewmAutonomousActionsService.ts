@@ -1,3 +1,4 @@
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
 // EWM/WM Autonomous Actions Engine — live embedded S/4HANA EWM write actions with human-approval
 // gating for sensitive changes, mirroring the SD/FICO Autonomous Actions pattern. Every action
 // either (a) performs a real live OData V4 bound-action write via sapApi.callS8HBoundActionV4,
@@ -76,14 +77,14 @@ const TASK_NS = `${NS}.api_warehouse_order_task_2.v0001`;
 const ODO_NS = `${NS}.api_whse_outb_delivery_order_2.v0001`;
 
 async function queryEwmV4(basePath: string, entity: string, query: string): Promise<any[] | null> {
-  const username = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const username = sapUser();
+  const password = sapPassword();
   if (!username || !password) return null;
   const base64Encode = (str: string) => { try { return btoa(str); } catch (e) { return typeof Buffer !== 'undefined' ? Buffer.from(str).toString('base64') : str; } };
   const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
-  const host = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+  const host = sapOrigin();
   try {
-    const res = await fetch(`${host}${basePath}/${entity}?${query}&sap-client=100`, { headers: { Authorization: authString, Accept: 'application/json' } });
+    const res = await fetch(`${host}${basePath}/${entity}?${query}&sap-client=${sapClient()}`, { headers: { Authorization: authString, Accept: 'application/json' } });
     if (!res.ok) return null;
     const json = await res.json();
     return Array.isArray(json?.value) ? json.value : null;

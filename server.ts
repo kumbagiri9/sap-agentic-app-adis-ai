@@ -8,6 +8,11 @@ import { idocService } from "./services/idocService";
 import { eccService } from "./services/eccService";
 import { sapEccTableGateway } from "./services/eccTableGateway";
 import { nativeEccRfcTableReader } from "./services/eccNativeRfcReader";
+import { loadSapSystems } from "./services/platform/sapSystemsConfig";
+import { sapSystemMiddleware } from "./services/platform/sapContext";
+import { sapGatewayHandler } from "./services/platform/sapGateway";
+import { registerSystemRoutes } from "./services/platform/systemsApi";
+import { activeSapSystem, sapOrigin, sapClient, sapBasicAuth, sapHostLabel, getSapSystem, defaultSapSystemId } from "./services/platform/sapSystems";
 
 async function startServer() {
   // Try to load any local env variables from .env if running standalone/dev mode
@@ -36,6 +41,8 @@ async function startServer() {
   }
 
   sapEccTableGateway.setLiveTableReader(nativeEccRfcTableReader);
+  const sapSystems = loadSapSystems();
+  console.log(`[SAP SYSTEMS] ${sapSystems.map(s => `${s.id} (${s.type}, ${s.connectivity})`).join(', ') || 'none configured'}; default ${defaultSapSystemId() || '-'}`);
 
   const { processSapQuery, isSimulatedTool } = await import("./services/geminiService");
   const { buildAnswerProvenance } = await import("./services/answerProvenance");
@@ -62,6 +69,9 @@ async function startServer() {
   }
 
   // Set up reverse proxies for Salesforce and SAP system APIs before any body-parsing middleware
+  app.use(sapSystemMiddleware);
+  app.use('/__sapgw', express.raw({ type: () => true, limit: '50mb' }), sapGatewayHandler);
+
   app.use(
     '/api/salesforce-proxy',
     createProxyMiddleware({
@@ -75,7 +85,11 @@ async function startServer() {
   app.use(
     '/api/sap-s8h-proxy',
     createProxyMiddleware({
-      target: 'https://mmc-s4sap11.mmc.1stbasis.com:44300',
+      target: activeSapSystem().url || 'http://127.0.0.1',
+      router: (req) => {
+        const id = String(req.headers['x-sap-system'] || '');
+        return sapOrigin(getSapSystem(id) || activeSapSystem());
+      },
       changeOrigin: true,
       secure: false,
       pathRewrite: { '^/api/sap-s8h-proxy': '' },
@@ -371,15 +385,13 @@ async function startServer() {
   app.get("/api/s8h/ping", async (req, res) => {
     const start = Date.now();
     try {
-      const username = process.env.SAP_S8H_USER || 'STUDENT069';
-      const password = process.env.SAP_S8H_PWD || '';
-      const authHeader = 'Basic ' + Buffer.from(`${username}:${password}`).toString('base64');
-      const response = await fetch('https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/opu/odata/IWFND/CATALOGSERVICE;v=2/ServiceCollection?$top=1&$format=json&sap-client=100', {
+      const sys = activeSapSystem();
+      const response = await fetch(`${sapOrigin()}/sap/opu/odata/IWFND/CATALOGSERVICE;v=2/ServiceCollection?$top=1&$format=json&sap-client=${sapClient()}`, {
         method: 'GET',
-        headers: { 'Authorization': authHeader, 'Accept': 'application/json' }
+        headers: { 'Authorization': sapBasicAuth(), 'Accept': 'application/json' }
       });
       const latencyMs = Date.now() - start;
-      res.json({ success: response.ok, status: response.status, latencyMs, message: response.ok ? `Live connection to SAP S/4HANA (S8H, Client 100) verified in ${latencyMs}ms.` : `Live probe returned HTTP ${response.status} \u2014 connection not verified.` });
+      res.json({ success: response.ok, status: response.status, latencyMs, systemId: sys.id, message: response.ok ? `Live connection to SAP S/4HANA (${sys.id}, Client ${sys.client}) verified in ${latencyMs}ms.` : `Live probe returned HTTP ${response.status} \u2014 connection not verified.` });
     } catch (err: any) {
       res.json({ success: false, status: 0, latencyMs: Date.now() - start, message: `Live probe failed: ${err?.message || String(err)}.` });
     }
@@ -389,6 +401,8 @@ async function startServer() {
     const report = eccService.getAutonomousReport();
     res.json(report);
   });
+
+  registerSystemRoutes(app);
 
   app.get("/api/ecc/transactions", (req, res) => {
     const module = (req.query.module as string) || 'ALL';

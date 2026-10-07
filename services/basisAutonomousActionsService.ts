@@ -1,3 +1,4 @@
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
 // SAP Basis Autonomous Actions Engine — live S/4HANA action catalog with human-approval gating,
 // mirroring the SD/FICO/EWM/TM/PP/MM/QM/HR Autonomous Actions pattern.
 //
@@ -32,14 +33,13 @@
 // live endpoints geminiService.ts's own `buildS4BasisHealthReport`/`buildS4IntegrationMonitoringReport`
 // use, so existing behavior there is completely untouched.
 
-const S8H_HOST = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
 const S8H_ODATA_ENDPOINTS = [
   'API_SALES_ORDER_SRV', 'API_BUSINESS_PARTNER', 'API_MATERIAL_STOCK_SRV', 'API_PURCHASEORDER_PROCESS_SRV', 'API_COMPANYCODE_SRV'
 ];
 
 function s8hAuthHeader(): string | null {
-  const username = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const username = sapUser();
+  const password = sapPassword();
   if (!username || !password) return null;
   const base64Encode = (str: string) => { try { return btoa(str); } catch (e) { return typeof Buffer !== 'undefined' ? Buffer.from(str).toString('base64') : str; } };
   return `Basic ${base64Encode(`${username}:${password}`)}`;
@@ -51,7 +51,7 @@ async function fetchBasisHealthData(): Promise<{ reachableCount: number; totalPr
   const results = await Promise.all(S8H_ODATA_ENDPOINTS.map(async (svc) => {
     const start = Date.now();
     try {
-      const res = await fetch(`${S8H_HOST}/sap/opu/odata/sap/${svc}/$metadata?sap-client=100`, { headers: { Authorization: authString, Accept: 'application/xml' } });
+      const res = await fetch(`${sapOrigin()}/sap/opu/odata/sap/${svc}/$metadata?sap-client=${sapClient()}`, { headers: { Authorization: authString, Accept: 'application/xml' } });
       return { reachable: res.status === 200 || res.status === 403, latencyMs: Date.now() - start };
     } catch {
       return { reachable: false, latencyMs: Date.now() - start };
@@ -68,14 +68,14 @@ async function fetchAifIntegrationData(): Promise<{ serviceRegistered: boolean; 
   let serviceRegistered = false;
   let liveMessageLogCount = 0;
   try {
-    const groupsRes = await fetch(`${S8H_HOST}/sap/opu/odata4/iwfnd/config/default/iwfnd/catalog/0002/ServiceGroups?$filter=contains(GroupId,'AIF')&$format=json&sap-client=100`, { headers: { Authorization: authString, Accept: 'application/json' } });
+    const groupsRes = await fetch(`${sapOrigin()}/sap/opu/odata4/iwfnd/config/default/iwfnd/catalog/0002/ServiceGroups?$filter=contains(GroupId,'AIF')&$format=json&sap-client=${sapClient()}`, { headers: { Authorization: authString, Accept: 'application/json' } });
     if (groupsRes.ok) {
       const json = await groupsRes.json();
       serviceRegistered = Array.isArray(json?.value) && json.value.length > 0;
     }
   } catch { /* leave false */ }
   try {
-    const logRes = await fetch(`${S8H_HOST}/sap/opu/odata4/aif/msgmonitoring_api/default/aif/messagehandling/0001/MessageLogSet?$top=100&sap-client=100`, { headers: { Authorization: authString, Accept: 'application/json' } });
+    const logRes = await fetch(`${sapOrigin()}/sap/opu/odata4/aif/msgmonitoring_api/default/aif/messagehandling/0001/MessageLogSet?$top=100&sap-client=${sapClient()}`, { headers: { Authorization: authString, Accept: 'application/json' } });
     if (logRes.ok) {
       const json = await logRes.json();
       liveMessageLogCount = Array.isArray(json?.value) ? json.value.length : 0;

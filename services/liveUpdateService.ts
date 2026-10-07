@@ -1,3 +1,4 @@
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
 // Cross-module live update agent: any field change on a released S/4HANA OData entity, validated against the live
 // $metadata (entity set and property must be updatable), shown as current vs proposed, and written only after human approval.
 import { sapApi } from './sapService';
@@ -40,7 +41,7 @@ export type EntityMeta = { updatable: boolean; keys: PropMeta[]; props: PropMeta
 const metaCache = new Map<string, { at: number; meta: EntityMeta | { error: string } }>();
 
 function authHeader(): string | null {
-  const u = process.env.SAP_S8H_USER, p = process.env.SAP_S8H_PWD;
+  const u = sapUser(), p = sapPassword();
   return u && p ? `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}` : null;
 }
 
@@ -52,7 +53,7 @@ export async function fetchEntityMeta(t: UpdateTarget): Promise<EntityMeta | { e
   if (!auth) return { error: 'SAP S/4HANA credentials are not configured.' };
   let meta: EntityMeta | { error: string };
   try {
-    const res = await fetch(`https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/opu/odata/sap/${t.service}/$metadata?sap-client=100`, { headers: { Authorization: auth } });
+    const res = await fetch(`${sapOrigin()}/sap/opu/odata/sap/${t.service}/$metadata?sap-client=${sapClient()}`, { headers: { Authorization: auth } });
     if (!res.ok) {
       meta = { error: `the SAP service ${t.service} is not available in this system (HTTP ${res.status})` };
     } else {

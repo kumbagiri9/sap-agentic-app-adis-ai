@@ -1,3 +1,4 @@
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
 
 import { db, ORDERS, INVOICES, DELIVERIES, MATERIALS, INVENTORIES, PURCHASE_REQUISITIONS, PURCHASE_ORDERS, VENDORS, GOODS_MOVEMENTS, SUPPLIER_INVOICES, WAREHOUSE_TRANSACTIONS, REQUESTS_FOR_QUOTATION, SUPPLIER_COMPARISONS, PURCHASE_CONTRACTS, SUPPLIER_ANALYTICS, PRODUCTION_ORDERS, MRP_RUNS, CAPACITY_PLANS, BOM_VALIDATIONS, ROUTING_ANALYSES, MANUFACTURING_STATUSES, JOURNAL_ENTRIES, GL_BALANCES, APAR_SUBLEDGERS, BANK_RECONCILIATIONS, FIXED_ASSETS, FINANCIAL_STATEMENTS, FINANCIAL_CLOSES, COST_CENTERS, PROFIT_CENTERS, INTERNAL_ORDERS, COPA_ANALYSES, COST_PLANNINGS, ALLOCATION_CYCLES, EMPLOYEE_MASTERS, LEAVE_REQUESTS, PAYROLL_INQUIRIES, RECRUITMENT_PIPELINES, ONBOARDING_TRACKERS, ORG_CHARTS, PERFORMANCE_REVIEWS, BENEFITS_ELIGIBILITIES, ABAP_CODE_ANALYSES, CDS_VIEWS, RAP_APPS, BADI_ENHANCEMENTS, FORM_INTERFACES, ABAP_UNIT_RESULTS } from './sapData';
 import { basisAdminService } from './basisAdminService';
@@ -919,7 +920,7 @@ INVOICES['INV-90005794'] = inv5794;
 export const sapPlugin = {
   async verifyLiveS4Connection(): Promise<{ success: boolean; error?: string }> {
     try {
-      const defaultHost = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+      const defaultHost = sapOrigin();
       const response = await fetch(`${defaultHost}/sap/opu/odata/sap/API_SALES_ORDER_SRV/$metadata`, {
         method: 'HEAD',
         headers: {
@@ -941,10 +942,10 @@ export const sapPlugin = {
     if (systemId === 'S8H' || systemId === 'S4_PROD') {
       return {
         id: 'S8H',
-        endpoint: "https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/opu/odata/sap",
+        endpoint: `${sapOrigin()}/sap/opu/odata/sap`,
         authType: "Basic",
         client: "100",
-        username: process.env.SAP_S8H_USER || 'STUDENT069',
+        username: sapUser() || 'STUDENT069',
         router: "/H/161.38.17.212",
         server: "172.21.72.3",
         safe_mode: false,
@@ -1034,11 +1035,11 @@ export const sapPlugin = {
 
           try {
             const isBrowser = typeof window !== 'undefined';
-            const defaultHost = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+            const defaultHost = sapOrigin();
             const host = isBrowser ? '/api/sap-s8h-proxy' : defaultHost;
 
-            const username = typeof process !== 'undefined' ? process.env.SAP_S8H_USER : undefined;
-            const password = typeof process !== 'undefined' ? process.env.SAP_S8H_PWD : undefined;
+            const username = typeof process !== 'undefined' ? sapUser() : undefined;
+            const password = typeof process !== 'undefined' ? sapPassword() : undefined;
             if (!username || !password) {
               throw new Error('[LIVE SAP REQUIRED] SAP S/4HANA credentials are not configured.');
             }
@@ -1049,7 +1050,7 @@ export const sapPlugin = {
             const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
 
             // Step 1: Handshake for CSRF Token & Cookies
-            const metadataUrl = `${host}/sap/opu/odata/sap/API_SALES_ORDER_SRV/$metadata?sap-client=100`;
+            const metadataUrl = `${host}/sap/opu/odata/sap/API_SALES_ORDER_SRV/$metadata?sap-client=${sapClient()}`;
             const headRes = await fetch(metadataUrl, {
               method: 'GET',
               headers: {
@@ -1096,7 +1097,7 @@ export const sapPlugin = {
 
             validationSteps.push(`[3. POST TO LIVE S/4HANA] Dispatching OData POST payload to S/4HANA API_SALES_ORDER_SRV/A_SalesOrder...`);
 
-            const postUrl = `${host}/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder?sap-client=100`;
+            const postUrl = `${host}/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder?sap-client=${sapClient()}`;
             const postRes = await fetch(postUrl, {
               method: 'POST',
               headers: {
@@ -5093,8 +5094,8 @@ Picking Request 0080000390 GD goods issue:delvy 4900000926 Invoice 0090000388
         checkedObjects: ["V_VBAK_AAT (Sales Doc Auth)", "V_VBAK_VKO (Sales Org Auth)"]
       },
       guiLinks: {
-        webgui: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui?~transaction=VA03%20VBELN=${rawId}&sap-client=100`,
-        fiori: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp#SalesOrder-manage?SalesOrder=${rawId}&sap-client=100`
+        webgui: `${sapLinkOrigin()}/sap/bc/gui/sap/its/webgui?~transaction=VA03%20VBELN=${rawId}&sap-client=${sapClient()}`,
+        fiori: `${sapLinkOrigin()}/sap/bc/ui2/flp#SalesOrder-manage?SalesOrder=${rawId}&sap-client=${sapClient()}`
       },
       downstreamImpacts: [
         `Order value: ${total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency} recorded on this Sales Order in S/4HANA (VBAK/VBAP) \u2014 real inventory-reservation and revenue-recognition impact only occurs once a real Outbound Delivery and Billing Document exist (see Document Flow above).`,
@@ -5257,8 +5258,8 @@ Picking Request 0080000390 GD goods issue:delvy 4900000926 Invoice 0090000388
         checkedObjects: ["F_BKPF_BUK (Company Code Auth)", "F_BKPF_KOA (Account Type Auth)"]
       },
       guiLinks: {
-        webgui: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui?~transaction=FB03%20BELNR=${rawId}&sap-client=100`,
-        fiori: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp#Invoice-display?Invoice=${rawId}&sap-client=100`
+        webgui: `${sapLinkOrigin()}/sap/bc/gui/sap/its/webgui?~transaction=FB03%20BELNR=${rawId}&sap-client=${sapClient()}`,
+        fiori: `${sapLinkOrigin()}/sap/bc/ui2/flp#Invoice-display?Invoice=${rawId}&sap-client=${sapClient()}`
       },
       downstreamImpacts: [
         "Debtor Account updated: S8H Client 100 Ledger registered debit clearing entry to customer account.",
@@ -5419,8 +5420,8 @@ Picking Request 0080000390 GD goods issue:delvy 4900000926 Invoice 0090000388
         checkedObjects: ["M_BEST_EKO (Purchasing Org Auth)", "M_BEST_EKG (Purchasing Group Auth)"]
       },
       guiLinks: {
-        webgui: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui?~transaction=ME23N%20EBELN=${rawId}&sap-client=100`,
-        fiori: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp#PurchaseOrder-display?PurchaseOrder=${rawId}&sap-client=100`
+        webgui: `${sapLinkOrigin()}/sap/bc/gui/sap/its/webgui?~transaction=ME23N%20EBELN=${rawId}&sap-client=${sapClient()}`,
+        fiori: `${sapLinkOrigin()}/sap/bc/ui2/flp#PurchaseOrder-display?PurchaseOrder=${rawId}&sap-client=${sapClient()}`
       },
       downstreamImpacts: [
         "Inventory replenished: Added stock levels under plant storage segment 1710 storage loc 0001.",
@@ -5543,8 +5544,8 @@ Picking Request 0080000390 GD goods issue:delvy 4900000926 Invoice 0090000388
         checkedObjects: ["M_MATE_WRK (Plant Material Auth)", "M_MATE_STA (Maintenance Status Auth)"]
       },
       guiLinks: {
-        webgui: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui?~transaction=MM03%20MATNR=${rawId}&sap-client=100`,
-        fiori: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp#Material-display?Material=${rawId}&sap-client=100`
+        webgui: `${sapLinkOrigin()}/sap/bc/gui/sap/its/webgui?~transaction=MM03%20MATNR=${rawId}&sap-client=${sapClient()}`,
+        fiori: `${sapLinkOrigin()}/sap/bc/ui2/flp#Material-display?Material=${rawId}&sap-client=${sapClient()}`
       },
       downstreamImpacts: [
         "In-transit logs confirm regular supplier inbound pipelines are active.",
@@ -5694,8 +5695,8 @@ Picking Request 0080000390 GD goods issue:delvy 4900000926 Invoice 0090000388
         checkedObjects: ["V_LIKP_VST (Shipping Point Auth)"]
       },
       guiLinks: {
-        webgui: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui?~transaction=VL03N%20VSTEL=1000&sap-client=100`,
-        fiori: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp#Delivery-display?Delivery=${rawId}&sap-client=100`
+        webgui: `${sapLinkOrigin()}/sap/bc/gui/sap/its/webgui?~transaction=VL03N%20VSTEL=1000&sap-client=${sapClient()}`,
+        fiori: `${sapLinkOrigin()}/sap/bc/ui2/flp#Delivery-display?Delivery=${rawId}&sap-client=${sapClient()}`
       },
       downstreamImpacts: [
         "Inventory updated: 36 units deducted from Plant 1000 stock levels.",
@@ -5815,8 +5816,8 @@ Picking Request 0080000390 GD goods issue:delvy 4900000926 Invoice 0090000388
         checkedObjects: ["S_IDOCDEFT (IDoc Definition Auth)", "S_IDOCMONI (IDoc Monitor Auth)"]
       },
       guiLinks: {
-        webgui: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui?~transaction=WE02%20DOCNUM=${rawId}&sap-client=100`,
-        fiori: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp#Idoc-manage?Idoc=${rawId}&sap-client=100`
+        webgui: `${sapLinkOrigin()}/sap/bc/gui/sap/its/webgui?~transaction=WE02%20DOCNUM=${rawId}&sap-client=${sapClient()}`,
+        fiori: `${sapLinkOrigin()}/sap/bc/ui2/flp#Idoc-manage?Idoc=${rawId}&sap-client=${sapClient()}`
       },
       downstreamImpacts: [
         "Procurement bottleneck: Delayed material stocking run pending order creation clearing."
@@ -5922,8 +5923,8 @@ Picking Request 0080000390 GD goods issue:delvy 4900000926 Invoice 0090000388
         checkedObjects: ["S_WMT_MSGT (Workflow Message Auth)"]
       },
       guiLinks: {
-        webgui: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui?~transaction=SWIA%20WI_ID=${rawId}&sap-client=100`,
-        fiori: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp#Workflow-myInbox?Workitem=${rawId}&sap-client=100`
+        webgui: `${sapLinkOrigin()}/sap/bc/gui/sap/its/webgui?~transaction=SWIA%20WI_ID=${rawId}&sap-client=${sapClient()}`,
+        fiori: `${sapLinkOrigin()}/sap/bc/ui2/flp#Workflow-myInbox?Workitem=${rawId}&sap-client=${sapClient()}`
       },
       downstreamImpacts: [
         "Procurement Block: Standard supplier stock replenish flow halted until release strategy Nb satisfies."
@@ -6025,8 +6026,8 @@ Picking Request 0080000390 GD goods issue:delvy 4900000926 Invoice 0090000388
         checkedObjects: ["S_USER_GRP (User Group Auth)", "S_USER_AGR (Role Maintenance Auth)"]
       },
       guiLinks: {
-        webgui: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui?~transaction=SU53%20USER=STUDENT069&sap-client=100`,
-        fiori: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp#Security-audit?User=STUDENT069&sap-client=100`
+        webgui: `${sapLinkOrigin()}/sap/bc/gui/sap/its/webgui?~transaction=SU53%20USER=STUDENT069&sap-client=${sapClient()}`,
+        fiori: `${sapLinkOrigin()}/sap/bc/ui2/flp#Security-audit?User=STUDENT069&sap-client=${sapClient()}`
       },
       downstreamImpacts: [
         "Infrastructure Auditing: System traces verify STUDENT069 represents an authorized secure gateway user."
@@ -6129,8 +6130,8 @@ Picking Request 0080000390 GD goods issue:delvy 4900000926 Invoice 0090000388
       checkedObjects: ["S_SERVICE_M (Gateway Services Checked)"]
     },
     guiLinks: {
-      webgui: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui?~transaction=SU3%20USER=STUDENT069&sap-client=100`,
-      fiori: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp#Manage-${type}-active?id=${rawId}`
+      webgui: `${sapLinkOrigin()}/sap/bc/gui/sap/its/webgui?~transaction=SU3%20USER=STUDENT069&sap-client=${sapClient()}`,
+      fiori: `${sapLinkOrigin()}/sap/bc/ui2/flp#Manage-${type}-active?id=${rawId}`
     },
     downstreamImpacts: [
       "Process flow completed: central metadata verified with ledger posting confirmation."
@@ -6177,8 +6178,8 @@ export const sapApi = {
       }
     }
 
-    const username = process.env.SAP_S8H_USER;
-    const password = process.env.SAP_S8H_PWD;
+    const username = sapUser();
+    const password = sapPassword();
     if (!username || !password) {
       throw new Error('[LIVE SAP REQUIRED] SAP S/4HANA credentials are not configured.');
     }
@@ -6194,30 +6195,17 @@ export const sapApi = {
       const authString = base64Encode(`${username}:${password}`);
       let formatQuery = filter.includes('$format=json') ? filter : `${filter}${filter ? '&' : ''}$format=json`;
       if (!formatQuery.includes('sap-client')) {
-        formatQuery = `${formatQuery}${formatQuery ? '&' : ''}sap-client=100`;
+        formatQuery = `${formatQuery}${formatQuery ? '&' : ''}sap-client=${sapClient()}`;
       }
 
       // Safeguard URL encoding: replace raw spaces with %20 to comply with strict HTTP gateway parsers
       formatQuery = formatQuery.replace(/ /g, '%20');
 
       const isBrowser = typeof window !== 'undefined';
-      const defaultHost = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
-      let host = isBrowser ? '/api/sap-s8h-proxy' : defaultHost;
+      const defaultHost = sapOrigin();
+      const host = isBrowser ? '/api/sap-s8h-proxy' : defaultHost;
 
-      if (!isBrowser) {
-        const rawBaseUrl = (typeof process !== 'undefined' && process.env && process.env.SAP_S8H_BASE_URL) || 'https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/opu/odata/sap';
-        try {
-          const u = new URL(rawBaseUrl);
-          host = `${u.protocol}//${u.host}`;
-        } catch (e) {
-          const match = rawBaseUrl.match(/^(https?:\/\/[^\/]+)/i);
-          if (match) {
-            host = match[1];
-          }
-        }
-      }
-
-      const cacheKey = `${servicePath}/${entitySet}`;
+      const cacheKey = `${activeSapSystem().id}:${servicePath}/${entitySet}`;
       if (odataEndpointCache.has(cacheKey)) {
         const cachedBaseUrl = odataEndpointCache.get(cacheKey)!;
         const targetUrl = `${cachedBaseUrl.split('?')[0]}?${formatQuery}`;
@@ -6344,8 +6332,8 @@ export const sapApi = {
   // gateway with a real CSRF handshake — reused by all SD Autonomous Actions so every write goes
   // through one audited code path instead of duplicating CSRF/session logic per action.
   async writeS8HOData(servicePath: string, entitySet: string, method: 'POST' | 'PATCH' | 'DELETE', keyPredicate: string, payload?: any): Promise<any> {
-    const username = process.env.SAP_S8H_USER;
-    const password = process.env.SAP_S8H_PWD;
+    const username = sapUser();
+    const password = sapPassword();
     if (!username || !password) {
       return { success: false, error: '[LIVE SAP REQUIRED] SAP S/4HANA credentials are not configured.' };
     }
@@ -6354,11 +6342,11 @@ export const sapApi = {
     };
     const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
     const isBrowser = typeof window !== 'undefined';
-    const defaultHost = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+    const defaultHost = sapOrigin();
     const host = isBrowser ? '/api/sap-s8h-proxy' : defaultHost;
 
     try {
-      const metadataUrl = `${host}/sap/opu/odata/sap/${servicePath}/$metadata?sap-client=100`;
+      const metadataUrl = `${host}/sap/opu/odata/sap/${servicePath}/$metadata?sap-client=${sapClient()}`;
       const headRes = await fetch(metadataUrl, { method: 'GET', headers: { 'Authorization': authString, 'x-csrf-token': 'fetch' } });
       if (!headRes.ok && headRes.status !== 200) {
         return { success: false, error: `Failed to establish CSRF session with S/4HANA Gateway: HTTP ${headRes.status} ${headRes.statusText}` };
@@ -6368,7 +6356,7 @@ export const sapApi = {
       const cookieHeader = (rawCookies || []).filter(Boolean).map((c: string) => c.split(';')[0]).join('; ');
 
       const targetPath = keyPredicate ? `${entitySet}(${keyPredicate})` : entitySet;
-      const url = `${host}/sap/opu/odata/sap/${servicePath}/${targetPath}?sap-client=100`;
+      const url = `${host}/sap/opu/odata/sap/${servicePath}/${targetPath}?sap-client=${sapClient()}`;
 
       // PATCH/DELETE require a real If-Match ETag (SAP Gateway optimistic concurrency control) —
       // fetch the entity's current ETag first rather than guessing/fabricating one.
@@ -6416,8 +6404,8 @@ export const sapApi = {
   // with m:HttpMethod="POST" require it too. Params are passed as OData literal query-string
   // key=value pairs (caller is responsible for quoting string literals).
   async callS8HFunctionImport(servicePath: string, functionName: string, params: Record<string, string>): Promise<any> {
-    const username = process.env.SAP_S8H_USER;
-    const password = process.env.SAP_S8H_PWD;
+    const username = sapUser();
+    const password = sapPassword();
     if (!username || !password) {
       return { success: false, error: '[LIVE SAP REQUIRED] SAP S/4HANA credentials are not configured.' };
     }
@@ -6426,11 +6414,11 @@ export const sapApi = {
     };
     const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
     const isBrowser = typeof window !== 'undefined';
-    const defaultHost = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+    const defaultHost = sapOrigin();
     const host = isBrowser ? '/api/sap-s8h-proxy' : defaultHost;
 
     try {
-      const metadataUrl = `${host}/sap/opu/odata/sap/${servicePath}/$metadata?sap-client=100`;
+      const metadataUrl = `${host}/sap/opu/odata/sap/${servicePath}/$metadata?sap-client=${sapClient()}`;
       const headRes = await fetch(metadataUrl, { method: 'GET', headers: { 'Authorization': authString, 'x-csrf-token': 'fetch' } });
       if (!headRes.ok && headRes.status !== 200) {
         return { success: false, error: `Failed to establish CSRF session with S/4HANA Gateway: HTTP ${headRes.status} ${headRes.statusText}` };
@@ -6440,7 +6428,7 @@ export const sapApi = {
       const cookieHeader = (rawCookies || []).filter(Boolean).map((c: string) => c.split(';')[0]).join('; ');
 
       const qs = Object.entries(params).map(([k, v]) => `${k}=${v}`).join('&');
-      const url = `${host}/sap/opu/odata/sap/${servicePath}/${functionName}?${qs ? `${qs}&` : ''}sap-client=100`;
+      const url = `${host}/sap/opu/odata/sap/${servicePath}/${functionName}?${qs ? `${qs}&` : ''}sap-client=${sapClient()}`;
 
       const res = await fetch(url, {
         method: 'POST',
@@ -6471,8 +6459,8 @@ export const sapApi = {
   // `keyPredicate` is the entity's real key (e.g. "EWMWarehouse='1710',WarehouseTask='...',WarehouseTaskItem='...'"),
   // `actionFqn` is the namespace-qualified bound action name from $metadata.
   async callS8HBoundActionV4(basePath: string, entitySet: string, keyPredicate: string, actionFqn: string, payload?: Record<string, any>): Promise<any> {
-    const username = process.env.SAP_S8H_USER;
-    const password = process.env.SAP_S8H_PWD;
+    const username = sapUser();
+    const password = sapPassword();
     if (!username || !password) {
       return { success: false, error: '[LIVE SAP REQUIRED] SAP S/4HANA credentials are not configured.' };
     }
@@ -6481,11 +6469,11 @@ export const sapApi = {
     };
     const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
     const isBrowser = typeof window !== 'undefined';
-    const defaultHost = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+    const defaultHost = sapOrigin();
     const host = isBrowser ? '/api/sap-s8h-proxy' : defaultHost;
 
     try {
-      const metadataUrl = `${host}${basePath}/$metadata?sap-client=100`;
+      const metadataUrl = `${host}${basePath}/$metadata?sap-client=${sapClient()}`;
       const headRes = await fetch(metadataUrl, { method: 'GET', headers: { 'Authorization': authString, 'x-csrf-token': 'fetch' } });
       if (!headRes.ok && headRes.status !== 200) {
         return { success: false, error: `Failed to establish CSRF session with S/4HANA V4 Gateway: HTTP ${headRes.status} ${headRes.statusText}` };
@@ -6494,7 +6482,7 @@ export const sapApi = {
       const rawCookies = headRes.headers.getSetCookie ? headRes.headers.getSetCookie() : [headRes.headers.get('set-cookie')];
       const cookieHeader = (rawCookies || []).filter(Boolean).map((c: string) => c.split(';')[0]).join('; ');
 
-      const url = `${host}${basePath}/${entitySet}(${keyPredicate})/${actionFqn}?sap-client=100`;
+      const url = `${host}${basePath}/${entitySet}(${keyPredicate})/${actionFqn}?sap-client=${sapClient()}`;
       const res = await fetch(url, {
         method: 'POST',
         headers: {
@@ -6648,8 +6636,8 @@ export const sapApi = {
     // Standard high-fidelity deep links constructors
     const defaultFiori = 'https://ui.s4hana.ondemand.com/sap/bc/ui5_ui5/ui2/ushell/shells/abap/FioriLaunchpad.html';
     const defaultWebgui = 'https://ui.s4hana.ondemand.com/sap/bc/gui/sap/its/webgui';
-    const fioriBaseUrl = process.env.SAP_S8H_FIORI || defaultFiori;
-    const webguiBaseUrl = process.env.SAP_S8H_WEBGUI || defaultWebgui;
+    const fioriBaseUrl = activeSapSystem().fiori || defaultFiori;
+    const webguiBaseUrl = activeSapSystem().webgui || defaultWebgui;
 
     const buildFioriUrl = (idNum: string) => {
       const cleanNum = idNum.trim().replace(/^INV-/, '');
@@ -6664,7 +6652,7 @@ export const sapApi = {
     const buildWebguiUrl = (idNum: string) => {
       const cleanNum = idNum.trim().replace(/^INV-/, '');
       const paddedNum = cleanNum.padStart(10, '0');
-      const suffix = fioriBaseUrl.includes('sap-client=100') ? '&sap-client=100&sap-language=EN' : '';
+      const suffix = fioriBaseUrl.includes(`sap-client=${sapClient()}`) ? `&sap-client=${sapClient()}&sap-language=EN` : '';
       return `${webguiBaseUrl}?~transaction=*VF03%20VBRK-VBELN=${paddedNum}${suffix}`;
     };
 

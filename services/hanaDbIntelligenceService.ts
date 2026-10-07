@@ -1,3 +1,4 @@
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
 // HANA DB Intelligence — direct live SAP HANA SQL access layer.
 //
 // Architecture note (verified live): a raw TCP connection to the configured internal HANA SQL port
@@ -6,12 +7,11 @@
 // opened by the landscape's firewall). Real, working live SQL access is instead achieved via the
 // ABAP Development Tools (ADT) REST API's "Data Preview / Freestyle SQL" endpoint
 // (/sap/bc/adt/datapreview/freestyle), which is served on the SAME already-reachable Gateway
-// host:port (mmc-s4sap11.mmc.1stbasis.com:44300) using the SAME SAP_S8H_USER/PWD credentials. This
+// host:port as the OData Gateway, using the same system credentials. This
 // endpoint compiles and executes a real Open SQL SELECT statement through the ABAP kernel directly
 // against the live HANA database and returns the real result set — verified live: a real query
 // against VBRP returned 7175 real rows with real document numbers. This is genuinely live data,
 // never mocked or cached — every call is a fresh request-time query against the connected system.
-const HOST = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
 
 export interface HanaConnectionInfo {
   host: string;
@@ -21,27 +21,28 @@ export interface HanaConnectionInfo {
 }
 
 export function getHanaConnectionInfo(): HanaConnectionInfo | null {
-  const user = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const user = sapUser();
+  const password = sapPassword();
   if (!user || !password) return null;
+  const sys = activeSapSystem();
   return {
-    host: 'mmc-s4sap11.mmc.1stbasis.com:44300',
-    systemId: process.env.SAP_S8H_HANA_SYSTEMID || 'S8H',
-    client: '100',
+    host: sapHostLabel(),
+    systemId: process.env[`SAP_${sys.id}_HANA_SYSTEMID`] || sys.id,
+    client: sapClient(),
     accessMethod: 'ABAP Development Tools (ADT) Data Preview / Freestyle SQL'
   };
 }
 
 function authHeader(): string {
-  const user = process.env.SAP_S8H_USER || '';
-  const password = process.env.SAP_S8H_PWD || '';
+  const user = sapUser() || '';
+  const password = sapPassword() || '';
   const base64Encode = (str: string) => { try { return btoa(str); } catch { return Buffer.from(str).toString('base64'); } };
   return `Basic ${base64Encode(`${user}:${password}`)}`;
 }
 
 async function fetchCsrfSession(): Promise<{ token: string; cookie: string } | { error: string }> {
   try {
-    const res = await fetch(`${HOST}/sap/bc/adt/discovery?sap-client=100`, {
+    const res = await fetch(`${sapOrigin()}/sap/bc/adt/discovery?sap-client=${sapClient()}`, {
       headers: { Authorization: authHeader(), 'X-CSRF-Token': 'Fetch', Accept: 'application/xml' }
     });
     const token = res.headers.get('x-csrf-token');
@@ -99,7 +100,7 @@ export async function fetchLiveSystemInformation(): Promise<{ adt: Record<string
   const adt: Record<string, string> = {};
   const rfc: Record<string, string> = {};
   try {
-    const res = await fetch(`${HOST}/sap/bc/adt/system/information?sap-client=100`, { headers: { Authorization: authHeader(), Accept: 'application/atom+xml;type=feed' } });
+    const res = await fetch(`${sapOrigin()}/sap/bc/adt/system/information?sap-client=${sapClient()}`, { headers: { Authorization: authHeader(), Accept: 'application/atom+xml;type=feed' } });
     const xml = await res.text();
     if (!res.ok) errors.push(`ADT system information: ${parseAdtException(xml) || `HTTP ${res.status}`}`);
     for (const m of xml.matchAll(/<atom:entry>\s*<atom:id>([^<]*)<\/atom:id>\s*<atom:title>([^<]*)<\/atom:title>/g)) adt[m[1]] = xmlUnescape(m[2]).trim();
@@ -107,7 +108,7 @@ export async function fetchLiveSystemInformation(): Promise<{ adt: Record<string
     errors.push(`ADT system information: ${err?.message || String(err)}`);
   }
   try {
-    const res = await fetch(`${HOST}/sap/public/info`, { headers: { Authorization: authHeader() } });
+    const res = await fetch(`${sapOrigin()}/sap/public/info`, { headers: { Authorization: authHeader() } });
     const xml = await res.text();
     if (!res.ok) errors.push(`/sap/public/info: HTTP ${res.status}`);
     for (const m of xml.matchAll(/<(RFC[A-Z0-9_]+)>([^<]*)<\/\1>/g)) rfc[m[1]] = xmlUnescape(m[2]).trim();
@@ -160,7 +161,7 @@ async function executeAdtFreestyleSql(sql: string, rowNumber = 100): Promise<
   const session = await fetchCsrfSession();
   if ('error' in session) return { error: session.error };
   try {
-    const res = await fetch(`${HOST}/sap/bc/adt/datapreview/freestyle?rowNumber=${rowNumber}&sap-client=100`, {
+    const res = await fetch(`${sapOrigin()}/sap/bc/adt/datapreview/freestyle?rowNumber=${rowNumber}&sap-client=${sapClient()}`, {
       method: 'POST',
       headers: {
         Authorization: authHeader(),

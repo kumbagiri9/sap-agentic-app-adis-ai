@@ -1,3 +1,4 @@
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
 
 import { GoogleGenAI, Type, FunctionDeclaration, GenerateContentResponse, Content } from "@google/genai";
 import { sapApi, RBAC_PROFILES, sapPlugin } from "./sapService";
@@ -8121,14 +8122,14 @@ async function buildGoodsMovementReport(query: string): Promise<{ text: string; 
 // different URL shape (/sap/opu/odata4/sap/{service}/srvd_a2x/sap/{def}/0001/{Entity}) than the
 // V2 sapApi.queryS8HOData helper, and return records under `.value` (not `.d.results`).
 async function queryEwmV4(basePath: string, entity: string, query: string): Promise<any[] | null> {
-  const username = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const username = sapUser();
+  const password = sapPassword();
   if (!username || !password) return null;
   const base64Encode = (str: string) => { try { return btoa(str); } catch (e) { return typeof Buffer !== 'undefined' ? Buffer.from(str).toString('base64') : str; } };
   const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
-  const host = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+  const host = sapOrigin();
   try {
-    const res = await fetch(`${host}${basePath}/${entity}?${query}&sap-client=100`, { headers: { Authorization: authString, Accept: 'application/json' } });
+    const res = await fetch(`${host}${basePath}/${entity}?${query}&sap-client=${sapClient()}`, { headers: { Authorization: authString, Accept: 'application/json' } });
     if (!res.ok) return null;
     const json = await res.json();
     return Array.isArray(json?.value) ? json.value : null;
@@ -9493,12 +9494,12 @@ async function buildS4OsUtilizationReport(): Promise<{ text: string; toolResults
 // service is deployed here, confirmed via direct live probes returning HTTP 403 "No service
 // found"). No CPU/memory/work-process/job data is fabricated.
 async function buildS4BasisHealthReport(): Promise<{ text: string; toolResults: ToolResult[] } | null> {
-  const username = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const username = sapUser();
+  const password = sapPassword();
   if (!username || !password) return null;
   const base64Encode = (str: string) => { try { return btoa(str); } catch (e) { return typeof Buffer !== 'undefined' ? Buffer.from(str).toString('base64') : str; } };
   const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
-  const host = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+  const host = sapOrigin();
 
   const probes = [
     { label: 'API_SALES_ORDER_SRV', path: '/sap/opu/odata/sap/API_SALES_ORDER_SRV/$metadata' },
@@ -9510,7 +9511,7 @@ async function buildS4BasisHealthReport(): Promise<{ text: string; toolResults: 
   for (const p of probes) {
     const start = Date.now();
     try {
-      const res = await fetch(`${host}${p.path}?sap-client=100`, { method: 'HEAD', headers: { 'Authorization': authString } });
+      const res = await fetch(`${host}${p.path}?sap-client=${sapClient()}`, { method: 'HEAD', headers: { 'Authorization': authString } });
       results.push({ service: p.label, reachable: res.ok, httpStatus: res.status, latencyMs: Date.now() - start });
     } catch (err: any) {
       results.push({ service: p.label, reachable: false, httpStatus: 0, latencyMs: Date.now() - start, error: err?.message || String(err) });
@@ -9521,13 +9522,13 @@ async function buildS4BasisHealthReport(): Promise<{ text: string; toolResults: 
   const avgLatency = Math.round(results.reduce((s, r) => s + r.latencyMs, 0) / results.length);
 
   return {
-    text: `Live S/4HANA NetWeaver Gateway health check (mmc-s4sap11.mmc.1stbasis.com:44300, Client 100): ${reachableCount}/${results.length} probed OData endpoints reachable, average latency ${avgLatency}ms.`,
+    text: `Live S/4HANA NetWeaver Gateway health check (${sapHostLabel()}, Client ${sapClient()}): ${reachableCount}/${results.length} probed OData endpoints reachable, average latency ${avgLatency}ms.`,
     toolResults: [{
       type: 's4_basis_health_report',
       toolName: 'liveGatewayHealthCheck',
       agentName: AGENTS.BASIS_LIVE_AGENT.name,
       data: {
-        host: 'mmc-s4sap11.mmc.1stbasis.com:44300',
+        host: sapHostLabel(),
         client: '100',
         reachableCount,
         totalProbed: results.length,
@@ -9547,19 +9548,19 @@ async function buildS4BasisHealthReport(): Promise<{ text: string; toolResults: 
 // 0 records (no interfaces are actually configured for monitoring in this landscape). Every field
 // below is fetched live at request time; an empty result is reported honestly, never fabricated.
 async function buildS4IntegrationMonitoringReport(): Promise<{ text: string; toolResults: ToolResult[] } | null> {
-  const username = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const username = sapUser();
+  const password = sapPassword();
   if (!username || !password) return null;
   const base64Encode = (str: string) => { try { return btoa(str); } catch (e) { return typeof Buffer !== 'undefined' ? Buffer.from(str).toString('base64') : str; } };
   const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
-  const host = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+  const host = sapOrigin();
 
   let liveMessageLogCount = 0;
   let statisticsImplemented = false;
   let serviceRegistered = false;
 
   try {
-    const groupsRes = await fetch(`${host}/sap/opu/odata4/iwfnd/config/default/iwfnd/catalog/0002/ServiceGroups?$filter=contains(GroupId,'AIF')&$format=json&sap-client=100`, { headers: { Authorization: authString, Accept: 'application/json' } });
+    const groupsRes = await fetch(`${host}/sap/opu/odata4/iwfnd/config/default/iwfnd/catalog/0002/ServiceGroups?$filter=contains(GroupId,'AIF')&$format=json&sap-client=${sapClient()}`, { headers: { Authorization: authString, Accept: 'application/json' } });
     if (groupsRes.ok) {
       const json = await groupsRes.json();
       serviceRegistered = Array.isArray(json?.value) && json.value.length > 0;
@@ -9567,12 +9568,12 @@ async function buildS4IntegrationMonitoringReport(): Promise<{ text: string; too
   } catch { /* leave serviceRegistered false on network error */ }
 
   try {
-    const statsRes = await fetch(`${host}/sap/opu/odata4/aif/msgmonitoring_api/default/aif/monitoring/0001/InterfaceStatisticSet?$top=1&sap-client=100`, { headers: { Authorization: authString, Accept: 'application/json' } });
+    const statsRes = await fetch(`${host}/sap/opu/odata4/aif/msgmonitoring_api/default/aif/monitoring/0001/InterfaceStatisticSet?$top=1&sap-client=${sapClient()}`, { headers: { Authorization: authString, Accept: 'application/json' } });
     statisticsImplemented = statsRes.status !== 501;
   } catch { /* leave statisticsImplemented false */ }
 
   try {
-    const logRes = await fetch(`${host}/sap/opu/odata4/aif/msgmonitoring_api/default/aif/messagehandling/0001/MessageLogSet?$top=100&sap-client=100`, { headers: { Authorization: authString, Accept: 'application/json' } });
+    const logRes = await fetch(`${host}/sap/opu/odata4/aif/msgmonitoring_api/default/aif/messagehandling/0001/MessageLogSet?$top=100&sap-client=${sapClient()}`, { headers: { Authorization: authString, Accept: 'application/json' } });
     if (logRes.ok) {
       const json = await logRes.json();
       liveMessageLogCount = Array.isArray(json?.value) ? json.value.length : 0;
@@ -9580,7 +9581,7 @@ async function buildS4IntegrationMonitoringReport(): Promise<{ text: string; too
   } catch { /* leave count 0 on network error */ }
 
   const text = serviceRegistered
-    ? `Live AIF (Application Interface Framework) check on mmc-s4sap11.mmc.1stbasis.com:44300 (Client 100): the /AIF/MSGMONITORING_API service IS registered, but its statistics/alert APIs return HTTP 501 "Not Implemented" in this landscape${statisticsImplemented ? ' (now implemented)' : ''}. A live query of its one functional entity set (MessageLogSet) returned ${liveMessageLogCount} record(s) \u2014 ${liveMessageLogCount === 0 ? 'no interfaces are currently configured for monitoring in this landscape.' : 'see details below.'}`
+    ? `Live AIF (Application Interface Framework) check on ${sapHostLabel()} (Client ${sapClient()}): the /AIF/MSGMONITORING_API service IS registered, but its statistics/alert APIs return HTTP 501 "Not Implemented" in this landscape${statisticsImplemented ? ' (now implemented)' : ''}. A live query of its one functional entity set (MessageLogSet) returned ${liveMessageLogCount} record(s) \u2014 ${liveMessageLogCount === 0 ? 'no interfaces are currently configured for monitoring in this landscape.' : 'see details below.'}`
     : `This request is not available live in this landscape: no AIF or other Integration Monitoring OData service is registered in this landscape's Gateway catalog. No mock/fallback data is substituted.`;
 
   return {
@@ -9590,7 +9591,7 @@ async function buildS4IntegrationMonitoringReport(): Promise<{ text: string; too
       toolName: 'queryLiveAifMonitoring',
       agentName: AGENTS.BASIS_LIVE_AGENT.name,
       data: {
-        host: 'mmc-s4sap11.mmc.1stbasis.com:44300',
+        host: sapHostLabel(),
         client: '100',
         serviceGroupId: '/AIF/MSGMONITORING_API',
         serviceRegistered,
@@ -9609,19 +9610,19 @@ async function buildS4IntegrationMonitoringReport(): Promise<{ text: string; too
 // this system/client, which is the closest genuinely live "number of users" signal available. Every
 // number below is fetched live at request time; nothing is estimated or fabricated.
 async function buildS4ActiveUserCountReport(): Promise<{ text: string; toolResults: ToolResult[] } | null> {
-  const username = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const username = sapUser();
+  const password = sapPassword();
   if (!username || !password) return null;
   const base64Encode = (str: string) => { try { return btoa(str); } catch (e) { return typeof Buffer !== 'undefined' ? Buffer.from(str).toString('base64') : str; } };
   const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
-  const host = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+  const host = sapOrigin();
 
   let totalUsers = 0;
   let sampleUsers: { username: string; fullname: string }[] = [];
   try {
-    const countRes = await fetch(`${host}/sap/opu/odata/iwfnd/USERSERVICE/UserCollection/$count?sap-client=100`, { headers: { Authorization: authString } });
+    const countRes = await fetch(`${host}/sap/opu/odata/iwfnd/USERSERVICE/UserCollection/$count?sap-client=${sapClient()}`, { headers: { Authorization: authString } });
     if (countRes.ok) totalUsers = parseInt((await countRes.text()).trim(), 10) || 0;
-    const sampleRes = await fetch(`${host}/sap/opu/odata/iwfnd/USERSERVICE/UserCollection?$top=15&$format=json&sap-client=100`, { headers: { Authorization: authString, Accept: 'application/json' } });
+    const sampleRes = await fetch(`${host}/sap/opu/odata/iwfnd/USERSERVICE/UserCollection?$top=15&$format=json&sap-client=${sapClient()}`, { headers: { Authorization: authString, Accept: 'application/json' } });
     if (sampleRes.ok) {
       const json = await sampleRes.json();
       sampleUsers = (json?.d?.results || []).map((r: any) => ({ username: r.username, fullname: r.fullname || '(no full name maintained)' }));
@@ -9629,7 +9630,7 @@ async function buildS4ActiveUserCountReport(): Promise<{ text: string; toolResul
   } catch { /* leave totalUsers 0 / sampleUsers empty on network error */ }
 
   return {
-    text: `Live SAP Gateway User Service check (mmc-s4sap11.mmc.1stbasis.com:44300, Client 100): ${totalUsers} total maintained user master record(s) found. Note: this reflects the total number of user accounts maintained in this system/client \u2014 it is NOT a real-time logon/session count (SM04/AL08 currently-logged-in session monitoring has no live OData equivalent in this landscape), and this service does not expose lock status. No mock/fallback data is substituted.`,
+    text: `Live SAP Gateway User Service check (${sapHostLabel()}, Client ${sapClient()}): ${totalUsers} total maintained user master record(s) found. Note: this reflects the total number of user accounts maintained in this system/client \u2014 it is NOT a real-time logon/session count (SM04/AL08 currently-logged-in session monitoring has no live OData equivalent in this landscape), and this service does not expose lock status. No mock/fallback data is substituted.`,
     toolResults: [{
       type: 'mm_live_report',
       toolName: 'liveUserServiceCheck',
@@ -10189,11 +10190,10 @@ async function buildAccountsReceivableReport(query: string): Promise<{ text: str
 // (/sap/bw/ina/GetServerInfo) IS reachable and returns real system/client/DB info.
 // ============================================================================
 
-const BW_HOST = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
 
 function bwAuthHeader(): string | null {
-  const username = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const username = sapUser();
+  const password = sapPassword();
   if (!username || !password) return null;
   const base64Encode = (str: string) => { try { return btoa(str); } catch (e) { return typeof Buffer !== 'undefined' ? Buffer.from(str).toString('base64') : str; } };
   return `Basic ${base64Encode(`${username}:${password}`)}`;
@@ -10208,7 +10208,7 @@ async function queryBwV2Raw(path: string): Promise<{ ok: boolean; status: number
   if (!auth) return { ok: false, status: 0, text: 'Missing SAP_S8H_USER/SAP_S8H_PWD credentials.' };
   try {
     const sep = path.includes('?') ? '&' : '?';
-    const res = await fetch(`${BW_HOST}${path}${sep}sap-client=100`, { headers: { Authorization: auth, Accept: 'application/json' } });
+    const res = await fetch(`${sapOrigin()}${path}${sep}sap-client=${sapClient()}`, { headers: { Authorization: auth, Accept: 'application/json' } });
     const text = await res.text();
     if (!res.ok) return { ok: false, status: res.status, text };
     try { return { ok: true, status: res.status, json: JSON.parse(text) }; } catch { return { ok: false, status: res.status, text }; }
@@ -10221,7 +10221,7 @@ async function fetchBwMetadataXml(serviceName: string): Promise<string | null> {
   const auth = bwAuthHeader();
   if (!auth) return null;
   try {
-    const res = await fetch(`${BW_HOST}/sap/opu/odata/sap/${serviceName}/$metadata?sap-client=100`, { headers: { Authorization: auth, Accept: 'application/xml' } });
+    const res = await fetch(`${sapOrigin()}/sap/opu/odata/sap/${serviceName}/$metadata?sap-client=${sapClient()}`, { headers: { Authorization: auth, Accept: 'application/xml' } });
     if (!res.ok) return null;
     return await res.text();
   } catch { return null; }
@@ -10264,7 +10264,7 @@ async function queryAdtRaw(path: string, accept: string = 'application/xml'): Pr
   if (!auth) return { ok: false, status: 0, text: 'Missing SAP_S8H_USER/SAP_S8H_PWD credentials.' };
   try {
     const sep = path.includes('?') ? '&' : '?';
-    const res = await fetch(`${BW_HOST}${path}${sep}sap-client=100`, { headers: { Authorization: auth, Accept: accept } });
+    const res = await fetch(`${sapOrigin()}${path}${sep}sap-client=${sapClient()}`, { headers: { Authorization: auth, Accept: accept } });
     const text = await res.text();
     return { ok: res.ok, status: res.status, text };
   } catch (e: any) {
@@ -10527,7 +10527,7 @@ async function adtCsrfHandshake(): Promise<{ token: string; cookie: string } | n
   const auth = bwAuthHeader();
   if (!auth) return null;
   try {
-    const res = await fetch(`${BW_HOST}/sap/bc/adt/repository/informationsystem/objecttypes?sap-client=100`, { headers: { Authorization: auth, 'x-csrf-token': 'fetch', Accept: 'application/xml' } });
+    const res = await fetch(`${sapOrigin()}/sap/bc/adt/repository/informationsystem/objecttypes?sap-client=${sapClient()}`, { headers: { Authorization: auth, 'x-csrf-token': 'fetch', Accept: 'application/xml' } });
     const token = res.headers.get('x-csrf-token') || '';
     const rawCookies = (res.headers as any).getSetCookie ? (res.headers as any).getSetCookie() : [res.headers.get('set-cookie')];
     const cookie = (rawCookies || []).filter(Boolean).map((c: string) => c.split(';')[0]).join('; ');
@@ -10554,7 +10554,7 @@ async function fetchAdtWhereUsed(objectUri: string): Promise<AdtWhereUsedResult 
   if (!csrf || !auth) return null;
   const body = `<?xml version="1.0" encoding="UTF-8"?><usagereferences:usageReferenceRequest xmlns:usagereferences="http://www.sap.com/adt/ris/usageReferences" xmlns:adtcore="http://www.sap.com/adt/core"><usagereferences:affectedObjects><adtcore:objectReference adtcore:uri="${objectUri}"/></usagereferences:affectedObjects></usagereferences:usageReferenceRequest>`;
   try {
-    const res = await fetch(`${BW_HOST}/sap/bc/adt/repository/informationsystem/usageReferences?uri=${encodeURIComponent(objectUri)}&sap-client=100`, {
+    const res = await fetch(`${sapOrigin()}/sap/bc/adt/repository/informationsystem/usageReferences?uri=${encodeURIComponent(objectUri)}&sap-client=${sapClient()}`, {
       method: 'POST',
       headers: {
         Authorization: auth,
@@ -12393,14 +12393,14 @@ async function buildQmControlChartReport(query: string): Promise<{ text: string;
 // used by sapApi.queryS8HOData, so a small dedicated helper (with a configurable base path) is
 // used instead of widening the shared, wide-blast-radius candidate list in queryS8HOData.
 async function queryHrV2(basePath: string, servicePathAndEntity: string, query: string): Promise<any[] | null> {
-  const username = process.env.SAP_S8H_USER;
-  const password = process.env.SAP_S8H_PWD;
+  const username = sapUser();
+  const password = sapPassword();
   if (!username || !password) return null;
   const base64Encode = (str: string) => { try { return btoa(str); } catch (e) { return typeof Buffer !== 'undefined' ? Buffer.from(str).toString('base64') : str; } };
   const authString = `Basic ${base64Encode(`${username}:${password}`)}`;
-  const host = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
+  const host = sapOrigin();
   try {
-    const res = await fetch(`${host}${basePath}/${servicePathAndEntity}?${query}&sap-client=100&$format=json`, { headers: { Authorization: authString, Accept: 'application/json' } });
+    const res = await fetch(`${host}${basePath}/${servicePathAndEntity}?${query}&sap-client=${sapClient()}&$format=json`, { headers: { Authorization: authString, Accept: 'application/json' } });
     if (!res.ok) return null;
     const json = await res.json();
     if (Array.isArray(json?.d?.results)) return json.d.results;
@@ -13963,7 +13963,7 @@ async function buildBwInaHealthReport(): Promise<{ text: string; toolResults: To
   const auth = bwAuthHeader();
   if (!auth) return null;
   try {
-    const res = await fetch(`${BW_HOST}/sap/bw/ina/GetServerInfo?sap-client=100`, { headers: { Authorization: auth, Accept: 'application/json' } });
+    const res = await fetch(`${sapOrigin()}/sap/bw/ina/GetServerInfo?sap-client=${sapClient()}`, { headers: { Authorization: auth, Accept: 'application/json' } });
     const text = await res.text();
     if (!res.ok) {
       return {

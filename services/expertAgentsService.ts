@@ -1,3 +1,4 @@
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
 
 import { ForecastingData, ComparisonData, EnterpriseInsight, ConnectorStatus, SapAgent, SproConfigObject, SecurityAuditLog, AbapDumpDiagnostic, AutonomousWorkflow, AutonomousStep } from '../types';
 import { enterpriseConfig } from './enterpriseConfigService';
@@ -344,8 +345,8 @@ export class ExpertAgentsService {
           }
         }
       } else if (platform === 'sap_s8h' && cfg.enabled) {
-        const username = process.env.SAP_S8H_USER || 'STUDENT069';
-        const password = process.env.SAP_S8H_PWD || '';
+        const username = sapUser() || 'STUDENT069';
+        const password = sapPassword() || '';
         const base64Encode = (str: string) => {
           try {
             return btoa(str);

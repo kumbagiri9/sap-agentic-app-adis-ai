@@ -1,3 +1,4 @@
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
 // Live ABAP custom-code answers built from the S/4HANA repository and runtime tables (read-only
 // ADT Open SQL) plus real ABAP source fetched through the ADT REST API. Nothing is cached,
 // simulated or hardcoded: every program, line, dump, IDoc and finding comes from the live system.
@@ -76,12 +77,11 @@ async function q(sql: string, maxRows = 500): Promise<Q> {
   if ('error' in r) return { rows: [], total: 0, error: r.error };
   return { rows: r.rows.map((row: any) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, String(v ?? '').trim()]))), total: r.totalRows ?? r.rowCount };
 }
-const ADT_HOST = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
 async function adtGet(path: string): Promise<string | null> {
-  const user = process.env.SAP_S8H_USER; const pwd = process.env.SAP_S8H_PWD;
+  const user = sapUser(); const pwd = sapPassword();
   if (!user || !pwd) return null;
   try {
-    const res = await fetch(`${ADT_HOST}${path}${path.includes('?') ? '&' : '?'}sap-client=100`, {
+    const res = await fetch(`${sapOrigin()}${path}${path.includes('?') ? '&' : '?'}sap-client=${sapClient()}`, {
       headers: { Authorization: `Basic ${Buffer.from(`${user}:${pwd}`).toString('base64')}`, Accept: 'text/plain' },
       signal: AbortSignal.timeout(20000)
     });

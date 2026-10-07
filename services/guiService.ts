@@ -1,5 +1,6 @@
 
 import { GuiScreenCard } from '../types';
+import { activeSapSystem, sapUser } from './platform/sapSystems';
 
 // Standard Trial / Sandbox URL base
 const TENANT_URL = 'https://ui.s4hana.ondemand.com/sap/bc/ui5_ui5/ui2/ushell/shells/abap/FioriLaunchpad.html';
@@ -262,12 +263,13 @@ export const SCREEN_MAP: Record<string, any> = {
 export const buildGuiScreenCard = (objectType: string, action: 'display' | 'create', params: Record<string, string>, preferMode: 'link' | 'screenshot' | 'fields' | 'mock' = 'link'): GuiScreenCard => {
   const map = SCREEN_MAP[objectType]?.[action];
   
-  const isS8h = typeof process !== 'undefined' && process.env && process.env.SAP_S8H_FIORI;
-  const fioriBaseUrl = isS8h ? process.env.SAP_S8H_FIORI : TENANT_URL;
-  const s8hUser = isS8h ? (process.env.SAP_S8H_USER || 'STUDENT069') : '';
+  const activeFiori = activeSapSystem().fiori;
+  const isS8h = !!activeFiori;
+  const fioriBaseUrl = isS8h ? activeFiori : TENANT_URL;
+  const s8hUser = isS8h ? (sapUser() || 'STUDENT069') : '';
 
   if (!map) {
-    const webguiBase = isS8h ? process.env.SAP_S8H_WEBGUI : '';
+    const webguiBase = isS8h ? activeSapSystem().webgui : '';
     const link = isS8h && webguiBase ? webguiBase : TENANT_URL;
     return {
       title: `SAP UI: ${objectType} ${action}`,
