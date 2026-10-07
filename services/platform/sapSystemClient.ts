@@ -46,7 +46,7 @@ export async function loadSapSystems(): Promise<PublicSapSystem[]> {
   setSapRegistry(systems.map(s => ({
     id: s.id, type: s.type, description: s.description, client: s.client, connectivity: s.connectivity, auth: s.auth,
     url: s.fiori ? new URL(s.fiori).origin : s.webgui ? new URL(s.webgui).origin : '',
-    fiori: s.fiori, webgui: s.webgui, hanaAccess: s.hanaAccess, writeEnabled: s.writeEnabled, language: 'EN'
+    fiori: s.fiori, webgui: s.webgui, hanaAccess: s.hanaAccess, cdsFirst: s.cdsFirst, hanaGuardrails: s.hanaGuardrails, writeEnabled: s.writeEnabled, language: 'EN'
   } as SapSystem)), defaultId);
   (globalThis as any).__sapActiveSystemId = () => getSelectedSapSystemId();
   return systems;

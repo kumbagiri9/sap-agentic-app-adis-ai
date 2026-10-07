@@ -44,7 +44,9 @@ function normalize(raw: Partial<SapSystem>): SapSystem | null {
     destinationName: s.destinationName || undefined,
     webgui: s.webgui || undefined,
     fiori: s.fiori || undefined,
-    hanaAccess: s.hanaAccess || (type === 'ECC' ? 'none' : 'cds-odata'),
+    hanaAccess: s.hanaAccess || (type === 'ECC' ? 'none' : 'adt-freestyle'),
+    cdsFirst: s.cdsFirst ?? true,
+    hanaGuardrails: s.hanaGuardrails ?? true,
     writeEnabled: s.writeEnabled ?? false,
     language: s.language || 'EN'
   };

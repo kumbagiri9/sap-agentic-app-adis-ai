@@ -5,7 +5,7 @@
 export type SapSystemType = 'S4HANA' | 'S4HANA_CLOUD' | 'ECC';
 export type SapAuthMethod = 'basic' | 'oauth2_client_credentials' | 'apikey' | 'destination';
 export type SapConnectivity = 'direct' | 'btp-destination';
-export type HanaAccessMethod = 'adt-freestyle' | 'cds-odata' | 'hana-sql' | 'none';
+export type HanaAccessMethod = 'adt-freestyle' | 'none';
 
 export interface SapSystem {
   id: string;
@@ -24,6 +24,10 @@ export interface SapSystem {
   webgui?: string;
   fiori?: string;
   hanaAccess: HanaAccessMethod;
+  /** Plan live SQL against released CDS view entities before raw tables. */
+  cdsFirst: boolean;
+  /** Row cap, timeout, concurrency limit and mandatory filters on large tables for live SQL. */
+  hanaGuardrails: boolean;
   writeEnabled: boolean;
   language: string;
 }
@@ -39,6 +43,8 @@ export interface PublicSapSystem {
   webgui?: string;
   fiori?: string;
   hanaAccess: HanaAccessMethod;
+  cdsFirst: boolean;
+  hanaGuardrails: boolean;
   writeEnabled: boolean;
   isDefault: boolean;
   credentialsConfigured: boolean;
@@ -59,6 +65,8 @@ const originOf = (raw?: string): string => {
 };
 const clientFromUrl = (raw?: string): string => (raw && (raw.match(/[?&]sap-client=(\d{3})/i) || [])[1]) || '';
 const asBool = (v: string | undefined, dflt: boolean) => v === undefined ? dflt : /^(1|true|yes|on)$/i.test(v);
+/** APP_PROFILE=production switches safe defaults on (CDS-first, guardrails, read-only). */
+export const isProductionProfile = () => /^prod/i.test(env('APP_PROFILE') || '');
 
 function systemFromEnv(id: string): SapSystem | null {
   const k = (s: string) => env(`SAP_${id}_${s}`);
@@ -84,7 +92,9 @@ function systemFromEnv(id: string): SapSystem | null {
     webgui: k('WEBGUI'),
     fiori: k('FIORI'),
     hanaAccess: (k('HANA_ACCESS') as HanaAccessMethod) || (type === 'ECC' ? 'none' : 'adt-freestyle'),
-    writeEnabled: asBool(k('WRITE_ENABLED'), true),
+    cdsFirst: asBool(k('HANA_CDS_FIRST'), isProductionProfile()),
+    hanaGuardrails: asBool(k('HANA_GUARDRAILS'), isProductionProfile()),
+    writeEnabled: asBool(k('WRITE_ENABLED'), !isProductionProfile()),
     language: k('LANGUAGE') || 'EN'
   };
 }
@@ -125,7 +135,7 @@ export function activeSapSystemId(): string {
   return (fromContext && getSapSystem(fromContext)) ? fromContext.toUpperCase() : defaultSapSystemId();
 }
 
-const EMPTY: SapSystem = { id: '', type: 'S4HANA', description: 'No SAP system configured', url: '', client: '', connectivity: 'direct', auth: 'basic', hanaAccess: 'none', writeEnabled: false, language: 'EN' };
+const EMPTY: SapSystem = { id: '', type: 'S4HANA', description: 'No SAP system configured', url: '', client: '', connectivity: 'direct', auth: 'basic', hanaAccess: 'none', cdsFirst: false, hanaGuardrails: true, writeEnabled: false, language: 'EN' };
 export function activeSapSystem(): SapSystem { return getSapSystem(activeSapSystemId()) || EMPTY; }
 
 const gatewayRouted = (s: SapSystem) => s.connectivity !== 'direct' || s.auth === 'apikey' || s.auth === 'oauth2_client_credentials';
@@ -178,6 +188,8 @@ export function toPublicSapSystem(s: SapSystem): PublicSapSystem {
     webgui: s.webgui || (s.connectivity === 'direct' ? sapWebguiBase(s) : undefined),
     fiori: s.fiori || (s.connectivity === 'direct' ? sapFioriBase(s) : undefined),
     hanaAccess: s.hanaAccess,
+    cdsFirst: s.cdsFirst,
+    hanaGuardrails: s.hanaGuardrails,
     writeEnabled: s.writeEnabled,
     isDefault: s.id === defaultSapSystemId(),
     credentialsConfigured: s.auth === 'destination' ? !!s.destinationName : s.auth === 'apikey' ? !!s.apiKey : s.auth === 'oauth2_client_credentials' ? !!(s.oauth?.clientId && s.oauth?.clientSecret) : !!(s.user && s.password)

@@ -154,10 +154,31 @@ function normalizeAbapSql(sql: string): string {
 
 // Executes a single real Open SQL SELECT statement against the live HANA database via the ADT
 // Data Preview REST API. Returns real rows, or the actual real error (never fabricated).
+const numEnv = (k: string, d: number) => Number(process.env[k]) > 0 ? Number(process.env[k]) : d;
+const running = new Map<string, number>();
+const waiting = new Map<string, (() => void)[]>();
+// Per-system concurrency limit so live SQL from many chat users cannot exhaust SAP dialog work processes.
+async function withSqlSlot<T>(fn: () => Promise<T>): Promise<T> {
+  const sys = activeSapSystem();
+  if (!sys.hanaGuardrails) return fn();
+  const limit = numEnv('HANA_MAX_CONCURRENT', 3);
+  if ((running.get(sys.id) || 0) >= limit) await new Promise<void>(r => waiting.set(sys.id, [...(waiting.get(sys.id) || []), r]));
+  running.set(sys.id, (running.get(sys.id) || 0) + 1);
+  try { return await fn(); } finally {
+    running.set(sys.id, (running.get(sys.id) || 1) - 1);
+    const q = waiting.get(sys.id) || [];
+    const next = q.shift();
+    waiting.set(sys.id, q);
+    next?.();
+  }
+}
+
 async function executeAdtFreestyleSql(sql: string, rowNumber = 100): Promise<
   { rows: Record<string, string>[]; totalRows: number; executedQueryString: string } | { error: string }
 > {
   sql = normalizeAbapSql(sql);
+  const guarded = activeSapSystem().hanaGuardrails;
+  return withSqlSlot(async () => {
   const session = await fetchCsrfSession();
   if ('error' in session) return { error: session.error };
   try {
@@ -170,7 +191,8 @@ async function executeAdtFreestyleSql(sql: string, rowNumber = 100): Promise<
         'Content-Type': 'text/plain',
         Accept: 'application/vnd.sap.adt.datapreview.table.v1+xml'
       },
-      body: sql
+      body: sql,
+      ...(guarded ? { signal: AbortSignal.timeout(numEnv('HANA_QUERY_TIMEOUT_MS', 60_000)) } : {})
     });
     const text = await res.text();
     if (!res.ok) {
@@ -178,8 +200,10 @@ async function executeAdtFreestyleSql(sql: string, rowNumber = 100): Promise<
     }
     return parseDataPreviewXml(text);
   } catch (err: any) {
+    if (err?.name === 'TimeoutError') return { error: `The query was stopped after ${numEnv('HANA_QUERY_TIMEOUT_MS', 60_000) / 1000}s to protect the SAP system; add a narrower filter (date range, company code, plant) and try again.` };
     return { error: err?.message || String(err) };
   }
+  });
 }
 
 export interface HanaColumn { tableName: string; fieldName: string; dataElement: string; description?: string; isKey?: boolean; values?: string }
@@ -309,7 +333,67 @@ export async function executeReadOnlySelect(sql: string, maxRows = 100): Promise
 > {
   const validation = validateReadOnlySelect(sql);
   if (!validation.ok) return { error: validation.reason, sql };
+  if (activeSapSystem().hanaGuardrails) {
+    const g = checkSqlGuardrails(sql);
+    if (!g.ok) return { error: g.reason, sql };
+    maxRows = Math.min(maxRows, numEnv('HANA_MAX_ROWS', 5000));
+  }
   const result = await executeAdtFreestyleSql(sql, maxRows);
   if ('error' in result) return { error: result.error, sql };
   return { rows: result.rows, rowCount: result.rows.length, sql: result.executedQueryString || sql, totalRows: result.totalRows };
+}
+
+const DEFAULT_LARGE_TABLES = 'ACDOCA,ACDOCP,BSEG,BKPF,MATDOC,MSEG,MKPF,VBAP,VBRP,VBFA,LIPS,EKPO,CDPOS,CDHDR,BALDAT,BALHDR,EDIDS,EDID4,EDIDC,TBTCO,ALALERTDB,SNAP_BEG,TSP01,PRCD_ELEMENTS,RESB,AFVC,I_JOURNALENTRYITEM,I_MATERIALDOCUMENTITEM_2,I_SALESDOCUMENTITEM,I_BILLINGDOCUMENTITEM,I_DELIVERYDOCUMENTITEM';
+
+/** Production guardrail: very large tables must be read with a WHERE filter or as an aggregate. */
+export function checkSqlGuardrails(sql: string): { ok: true } | { ok: false; reason: string } {
+  const masked = sql.replace(/'(?:[^']|'')*'/g, "''").toUpperCase();
+  const large = new Set((process.env.HANA_LARGE_TABLES || DEFAULT_LARGE_TABLES).split(',').map(s => s.trim().toUpperCase()).filter(Boolean));
+  const tables = [...masked.matchAll(/\b(?:FROM|JOIN)\s+([A-Z_\/][A-Z0-9_\/]*)/g)].map(m => m[1]);
+  const hit = tables.filter(t => large.has(t));
+  if (!hit.length) return { ok: true };
+  const hasWhere = /\bWHERE\b/.test(masked);
+  const aggregated = /\b(COUNT|SUM|AVG|MIN|MAX)\s*\(/.test(masked) && /\bGROUP\s+BY\b|^\s*SELECT\s+(COUNT|SUM|AVG|MIN|MAX)\s*\(/.test(masked);
+  if (hasWhere || aggregated) return { ok: true };
+  return { ok: false, reason: `${hit.join(', ')} ${hit.length > 1 ? 'are' : 'is'} very large; reading it without a filter could slow the SAP system. Add a filter such as a date range, company code or plant, or ask for totals instead of individual rows.` };
+}
+
+export interface CdsEntity { tableName: string; description: string; released: boolean | null; contract?: string }
+
+/**
+ * Live lookup of CDS view entities (DDLDEPENDENCY) with their SAP release state (ARS_W_API_STATE)
+ * and field lists (DD03ND). With releasedOnly, entities SAP has not released (C1) are dropped.
+ */
+export async function discoverCdsEntities(names: string[], releasedOnly = true): Promise<{ objects: CdsEntity[]; columns: HanaColumn[] } | { error: string }> {
+  const wanted = Array.from(new Set(names.map(n => n.toUpperCase().replace(/[^A-Z0-9_\/]/g, '')).filter(Boolean)));
+  if (!wanted.length) return { objects: [], columns: [] };
+  const list = wanted.map(n => `'${n}'`).join(', ');
+  const dep = await executeAdtFreestyleSql(`SELECT DDLNAME, OBJECTNAME FROM DDLDEPENDENCY WHERE STATE = 'A' AND OBJECTTYPE = 'STOB' AND OBJECTNAME IN ( ${list} )`, wanted.length * 3);
+  if ('error' in dep) return { error: dep.error };
+  const entityToDdl = new Map(dep.rows.map(r => [r.OBJECTNAME, r.DDLNAME] as [string, string]));
+  if (!entityToDdl.size) return { objects: [], columns: [] };
+  const found = [...entityToDdl.keys()];
+  const inFound = found.map(n => `'${n}'`).join(', ');
+  const rel = await executeAdtFreestyleSql(`SELECT SUB_OBJECT_NAME, RELEASE_STATE, COMPATIBILITY_CONTRACT FROM ARS_W_API_STATE WHERE SUB_OBJECT_NAME IN ( ${inFound} )`, found.length * 4);
+  const releaseKnown = !('error' in rel);
+  const released = new Map<string, string>();
+  if (!('error' in rel)) for (const r of rel.rows) if (r.RELEASE_STATE === 'RELEASED') released.set(r.SUB_OBJECT_NAME, r.COMPATIBILITY_CONTRACT);
+  const ddls = [...new Set(entityToDdl.values())].map(n => `'${n}'`).join(', ');
+  const txt = await executeAdtFreestyleSql(`SELECT DDLNAME, DDTEXT FROM DDDDLSRCT WHERE DDLANGUAGE = 'E' AND DDLNAME IN ( ${ddls} )`, found.length * 2);
+  const texts = new Map<string, string>('error' in txt ? [] : txt.rows.map(r => [r.DDLNAME, r.DDTEXT] as [string, string]));
+  const objects: CdsEntity[] = found
+    .filter(e => !releasedOnly || !releaseKnown || released.has(e))
+    .map(e => ({
+      tableName: e,
+      description: `CDS view${released.has(e) ? ` (SAP-released API, contract ${released.get(e)})` : releaseKnown ? ' (not released by SAP)' : ''}: ${texts.get(entityToDdl.get(e) || '') || e}`,
+      released: releaseKnown ? released.has(e) : null,
+      contract: released.get(e)
+    }));
+  const columns: HanaColumn[] = [];
+  for (const o of objects) {
+    const f = await executeAdtFreestyleSql(`SELECT n~fieldname, n~rollname, t~scrtext_l FROM dd03nd AS n LEFT OUTER JOIN dd04t AS t ON t~rollname = n~rollname AND t~ddlanguage = 'E' AND t~as4local = 'A' WHERE n~strucobjn = '${o.tableName}' AND n~as4local = 'A'`, 600);
+    if ('error' in f) continue;
+    for (const r of f.rows) columns.push({ tableName: o.tableName, fieldName: r.FIELDNAME, dataElement: r.ROLLNAME, description: (r.SCRTEXT_L || '').trim() || undefined });
+  }
+  return { objects, columns };
 }

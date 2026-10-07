@@ -18,7 +18,7 @@ import { MM_ACTION_CATALOG, executeAutoMmAction, proposeSensitiveMmAction, type 
 import { QM_ACTION_CATALOG, executeAutoQmAction, proposeSensitiveQmAction, type QmActionType } from "./qmAutonomousActionsService";
 import { HR_ACTION_CATALOG, executeAutoHrAction, proposeSensitiveHrAction, type HrActionType } from "./hrAutonomousActionsService";
 import { BASIS_ACTION_CATALOG, executeAutoBasisAction, type BasisActionType } from "./basisAutonomousActionsService";
-import { getHanaConnectionInfo, discoverHanaMetadata, discoverExactTables, validateReadOnlySelect, executeReadOnlySelect } from "./hanaDbIntelligenceService";
+import { getHanaConnectionInfo, discoverHanaMetadata, discoverExactTables, discoverCdsEntities, validateReadOnlySelect, executeReadOnlySelect } from "./hanaDbIntelligenceService";
 import { classifyBasisLiveIntent, buildBasisLiveReport } from "./basisLiveDataService";
 import { classifySecurityLiveIntent, buildSecurityLiveReport } from "./securityLiveDataService";
 import { classifyBwLiveIntent, buildBwLiveReport } from "./bwLiveDataService";
@@ -9044,6 +9044,21 @@ async function buildHanaDbIntelligenceReport(userQuestion: string, onAgentUpdate
   // Multi-word business phrases whose correct tables differ from their single-word keywords
   // (e.g. "vendor invoice" is RBKP/BSIK, not the SD billing tables that "invoice" maps to).
   const FI_CORE = ['ACDOCA', 'FINSC_LEDGER', 'SKA1'];
+  // Candidate SAP VDM CDS view entities per business word; each is checked live (existence + release state) before use.
+  const CDS_HINTS: Record<string, string[]> = {
+    sales: ['I_SALESDOCUMENT', 'I_SALESDOCUMENTITEM'], order: ['I_SALESDOCUMENT', 'I_SALESDOCUMENTITEM'], orders: ['I_SALESDOCUMENT', 'I_SALESDOCUMENTITEM'],
+    billing: ['I_BILLINGDOCUMENT', 'I_BILLINGDOCUMENTITEM'], invoice: ['I_BILLINGDOCUMENT', 'I_BILLINGDOCUMENTITEM'], invoices: ['I_BILLINGDOCUMENT', 'I_BILLINGDOCUMENTITEM'],
+    delivery: ['I_DELIVERYDOCUMENT', 'I_DELIVERYDOCUMENTITEM'], deliveries: ['I_DELIVERYDOCUMENT', 'I_DELIVERYDOCUMENTITEM'],
+    purchase: ['I_PURCHASEORDERAPI01', 'I_PURCHASEORDERITEMAPI01'],
+    material: ['I_PRODUCT'], materials: ['I_PRODUCT'], product: ['I_PRODUCT'], products: ['I_PRODUCT'],
+    customer: ['I_CUSTOMER'], customers: ['I_CUSTOMER'], vendor: ['I_SUPPLIER'], vendors: ['I_SUPPLIER'], supplier: ['I_SUPPLIER'], suppliers: ['I_SUPPLIER'],
+    partner: ['I_BUSINESSPARTNER'], partners: ['I_BUSINESSPARTNER'], businesspartner: ['I_BUSINESSPARTNER'],
+    journal: ['I_JOURNALENTRYITEM', 'I_JOURNALENTRY'], ledger: ['I_JOURNALENTRYITEM'], accounting: ['I_JOURNALENTRYITEM', 'I_JOURNALENTRY'], posting: ['I_JOURNALENTRYITEM'], postings: ['I_JOURNALENTRYITEM'],
+    account: ['I_GLACCOUNTINCHARTOFACCOUNTS'], accounts: ['I_GLACCOUNTINCHARTOFACCOUNTS'], costcenter: ['I_COSTCENTER'],
+    movement: ['I_MATERIALDOCUMENTITEM_2'], movements: ['I_MATERIALDOCUMENTITEM_2'], goods: ['I_MATERIALDOCUMENTITEM_2'], stock: ['I_MATERIALSTOCK_2'], inventory: ['I_MATERIALSTOCK_2'],
+    production: ['I_MANUFACTURINGORDER'], inspection: ['I_INSPECTIONLOT'], lot: ['I_INSPECTIONLOT'], lots: ['I_INSPECTIONLOT'],
+    plant: ['I_PLANT'], equipment: ['I_EQUIPMENT'], maintenance: ['I_MAINTENANCEORDER']
+  };
   const PHRASE_TABLE_HINTS: [RegExp, string[]][] = [
     [/\b(vendor|supplier)s?\b.*\b(invoice|payment|aging|ageing|paid|discount)|\bpayment (run|proposal)|\bcash requirement/, ['RBKP', 'BSIK', 'BSAK', 'REGUH', 'LFA1', ...FI_CORE]],
     [/\bcustomer.*\b(invoice|payment|aging|ageing|collection)|\bcollection|\bbad debt|\bunapplied|\bdisputed|\blate payment|\bcash collection/, ['BSID', 'BSAD', 'KNA1', ...FI_CORE]],
@@ -9092,6 +9107,19 @@ async function buildHanaDbIntelligenceReport(userQuestion: string, onAgentUpdate
   const merged: { tableName: string; description: string }[] = [];
   const mergedColumns: { tableName: string; fieldName: string; dataElement: string; description?: string; isKey?: boolean; values?: string }[] = [];
   let discoveryError: string | null = null;
+
+  const cdsFirst = activeSapSystem().cdsFirst;
+  if (cdsFirst) {
+    const cdsCandidates = Array.from(new Set([...explicitTableNames.filter(n => /^[IC]_/.test(n)), ...rawKeywords.flatMap(kw => CDS_HINTS[kw] || [])]));
+    if (cdsCandidates.length) {
+      onAgentUpdate?.(AGENTS.HANA_METADATA_AGENT.name, `Checking SAP-released CDS views first: ${cdsCandidates.slice(0, 6).join(', ')}...`);
+      const cds = await discoverCdsEntities(cdsCandidates);
+      if (!('error' in cds)) {
+        for (const obj of cds.objects) if (!merged.some(m => m.tableName === obj.tableName)) merged.push(obj);
+        for (const col of cds.columns) mergedColumns.push(col);
+      }
+    }
+  }
 
   // Exact-match hints go FIRST and use an exact TABNAME lookup (not fuzzy LIKE) so a canonical
   // known table (e.g. EDIDC for "idocs") is guaranteed correct and never crowded out by the
@@ -9206,7 +9234,8 @@ async function buildHanaDbIntelligenceReport(userQuestion: string, onAgentUpdate
     + 'NEVER invent document numbers, material numbers, user names, or other key values: if the question refers to "this order", "this user", "another user", "Product X", or similar without giving a real value, do not filter on a made-up value (e.g. \'0000000000\', \'USER1\', \'USER_ID\') or on @sy-uname — instead return the relevant candidate records (e.g. orders not yet shipped, users holding the transaction) so the user can see the real ones. Always wrap OR conditions in parentheses when they are combined with AND. '
     + 'CODE VALUES: when a field shows a {value=meaning} list, choose filter values only from that list. Follow each table\'s "Usage:" note. An all-zero date \'00000000\' means "not set" (a validity-end date of \'00000000\' never expires; a last-logon date of \'00000000\' means never logged on). Always add a date filter on very large history tables (e.g. TBTCO, ALALERTDB, ACDOCA, TSP01). '
     + 'EVIDENCE: for why/explain/recommend/predict/prioritize/compare/risk questions, return the SQL that retrieves the real evidence records (e.g. failed jobs with dates, blocked invoices with block keys, users with their roles); a separate reasoning step interprets them. Return an empty "sql" only when the needed data is not stored in any provided table (e.g. live CPU, memory or work-process metrics), and name exactly what is missing in "explanation". '
-    + 'Always respond with the requested JSON, even if "sql" must be empty.';
+    + 'Always respond with the requested JSON, even if "sql" must be empty.'
+    + (cdsFirst ? ' CDS FIRST: entries described as "CDS view (SAP-released API...)" are SAP\'s released, upgrade-stable views over the same data; whenever one of them has the fields the question needs, query it instead of the raw tables, using its field names exactly as listed. Use a raw table only for fields no listed CDS view provides.' : '');
   // The planning LLM occasionally returns no usable JSON/SQL on the first attempt (model
   // non-determinism, not a wrong answer) — retry once before giving up on an otherwise
   // answerable question grounded in real discovered tables.
