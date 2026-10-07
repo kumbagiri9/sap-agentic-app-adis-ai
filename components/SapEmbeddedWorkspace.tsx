@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { sapFioriBase } from '../services/platform/sapSystems';
 import { 
   Building, 
   ExternalLink, 
@@ -1835,7 +1836,7 @@ export const SapEmbeddedWorkspace: React.FC<SapEmbeddedWorkspaceProps> = ({
             {/* Real iframe frame */}
             <iframe 
               key={iframeKey}
-              src={currentUrl || 'https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp?sap-client=100&sap-language=EN'}
+              src={currentUrl || sapFioriBase()}
               className="flex-1 w-full h-full border-0 bg-white"
               title="SAP Official S4HANA Connection Gateway Frame"
             />
@@ -1868,7 +1869,7 @@ export const SapEmbeddedWorkspace: React.FC<SapEmbeddedWorkspaceProps> = ({
                     💻 Switch to GUI Simulator
                   </button>
                   <a 
-                    href={currentUrl || 'https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp?sap-client=100&sap-language=EN'} 
+                    href={currentUrl || sapFioriBase()} 
                     target="_blank" 
                     rel="noopener noreferrer" 
                     className="block text-center bg-blue-600 hover:bg-blue-500 text-white font-black uppercase text-[9.5px] p-2 rounded-lg py-2 shadow transition active:scale-95"

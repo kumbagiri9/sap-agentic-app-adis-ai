@@ -2,6 +2,12 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { installSapSystemFetch, loadSapSystems } from './services/platform/sapSystemClient';
+
+installSapSystemFetch();
+loadSapSystems()
+  .then(() => window.dispatchEvent(new Event('sap-systems-loaded')))
+  .catch(err => console.warn('[SAP SYSTEMS] Could not load connected systems:', err));
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

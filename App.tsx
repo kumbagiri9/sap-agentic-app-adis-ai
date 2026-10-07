@@ -195,6 +195,9 @@ import {
   HrAutonomousCopilotCard
 } from './components/DataCards';
 import { S4MigrationDashboardCard } from './components/S4MigrationCards';
+import { SapSystemSelector } from './components/SapSystemSelector';
+import { getSelectedSapSystemId } from './services/platform/sapSystemClient';
+import { activeSapSystem, sapFioriBase, sapWebguiBase } from './services/platform/sapSystems';
 import { ProcessMiningCard } from './components/ProcessMiningCard';
 import { FicoAutonomousCopilotCard } from './components/FicoAutonomousCopilotCard';
 import { AbapAutonomousCopilotCard } from './components/AbapAutonomousCopilotCard';
@@ -802,6 +805,13 @@ const App: React.FC = () => {
   const [s8hStatusMsg, setS8hStatusMsg] = useState('Verifying route via proxy...');
   const [eccConnStatus, setEccConnStatus] = useState<'Checking' | 'Connected' | 'Unreachable' | 'Inactive'>('Checking');
   const [eccStatusMsg, setEccStatusMsg] = useState('Verifying ECC route via proxy...');
+  const [sapSystemId, setSapSystemId] = useState(() => getSelectedSapSystemId());
+  useEffect(() => {
+    const onChange = () => setSapSystemId(getSelectedSapSystemId());
+    window.addEventListener('sap-system-changed', onChange);
+    window.addEventListener('sap-systems-loaded', onChange);
+    return () => { window.removeEventListener('sap-system-changed', onChange); window.removeEventListener('sap-systems-loaded', onChange); };
+  }, []);
   const liveDataTrustLabel = sapBackendTarget === 'ECC' ? 'Live ECC source-of-truth' : sapBackendTarget === 'S/4HANA' ? 'Live S/4HANA source-of-truth' : 'Live ECC + S/4HANA source-of-truth';
   const activeBackendVerified = sapBackendTarget === 'ECC' ? eccConnStatus === 'Connected' : sapBackendTarget === 'S/4HANA' ? s8hConnStatus === 'Connected' : (s8hConnStatus === 'Connected' && eccConnStatus === 'Connected');
   const liveDataTrustColor = activeBackendVerified ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200';
@@ -870,7 +880,7 @@ const App: React.FC = () => {
     }
 
     return () => { cancelled = true; };
-  }, [sapBackendTarget]);
+  }, [sapBackendTarget, sapSystemId]);
 
   const [sapOperatingMode, setSapOperatingMode] = useState<'LIVE' | 'SIMULATION'>(() => sapOperatingModeManager.getMode());
 
@@ -2104,16 +2114,16 @@ const App: React.FC = () => {
 
                 <div className="pt-2 border-t border-slate-800/60 flex flex-col gap-1.5">
                   <a 
-                    href="https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/ui2/flp?sap-client=100&sap-language=EN" 
+                    href={sapFioriBase()} 
                     target="_blank" 
                     rel="noopener noreferrer" 
                     className="flex items-center justify-center space-x-2 p-2 bg-blue-600/40 border border-blue-500/40 hover:bg-blue-600 hover:text-white text-[9px] font-black uppercase tracking-wider rounded-xl transition-all text-center cursor-pointer"
                   >
                     <i className="fas fa-cubes text-[10px]"></i>
-                    <span>S8H Fiori Launchpad</span>
+                    <span>{activeSapSystem().id || 'S8H'} Fiori Launchpad</span>
                   </a>
                   <a 
-                    href="https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/bc/gui/sap/its/webgui" 
+                    href={sapWebguiBase()} 
                     target="_blank" 
                     rel="noopener noreferrer" 
                     className="flex items-center justify-center space-x-2 p-2 bg-slate-800 border border-slate-700 hover:bg-slate-700 hover:text-white text-[9px] font-black uppercase tracking-wider rounded-xl transition-all text-center cursor-pointer"
@@ -2692,6 +2702,7 @@ const App: React.FC = () => {
                 <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-white">98%</span>
               </div>
             </div>
+            <SapSystemSelector />
             {/* SAP Environment Selector (ECC | BOTH | S/4HANA) */}
             <div className="bg-slate-100 p-0.5 md:p-1 rounded-xl flex items-center border border-slate-200 shadow-inner" id="sap-environment-selector">
               <span className="text-[8px] md:text-[9px] font-black text-slate-400 uppercase tracking-widest px-2 hidden sm:inline-block">

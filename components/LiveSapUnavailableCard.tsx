@@ -27,7 +27,7 @@ function sanitizeTechnicalLogs(errStr?: string): string {
   
   // Mask credentials and user references
   clean = clean.replace(/STUDENT\d+/gi, '[MASKED_USER]');
-  clean = clean.replace(/Srujanachalla\$[a-zA-Z0-9$!@#%^&*]+/gi, '[MASKED_PASSWORD]');
+  clean = clean.replace(/(password|pwd|passwd)\s*[=:]\s*\S+/gi, '$1=[MASKED_PASSWORD]');
   clean = clean.replace(/sap-client=\d+/gi, 'sap-client=[MASKED_CLIENT_ID]');
   clean = clean.replace(/Authorization\s*:\s*Basic\s*[a-zA-Z0-9+/=]+/gi, 'Authorization: Basic [MASKED_CREDENTIALS_HASH]');
   

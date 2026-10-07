@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { sapLinkOrigin } from '../services/platform/sapSystems';
 import { 
   Network, 
   Database, 
@@ -370,7 +371,7 @@ export const OdataMaintServiceForm: React.FC = () => {
         setTestResponse(JSON.stringify({
           d: {
             __metadata: {
-              id: `https://mmc-s4sap11.mmc.1stbasis.com:44300/sap/opu/odata/sap/${serviceName}`,
+              id: `${sapLinkOrigin()}/sap/opu/odata/sap/${serviceName}`,
               type: "OData.ServiceDocument"
             },
             EntitySets: [
