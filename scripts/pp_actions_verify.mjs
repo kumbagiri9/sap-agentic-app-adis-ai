@@ -1,5 +1,5 @@
 // Verifies the new PP Autonomous Actions + human-approval framework.
-const BASE = 'http://localhost:3000/api/gemini/query';
+const BASE = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 
 const questions = [
   "Create a production order for material MZ-TG-Y200, quantity 100, plant 1710.",

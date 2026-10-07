@@ -1,5 +1,5 @@
 // PP50 diagnostic — live tests the 50 natural-language PP questions across 5 categories.
-const APP_URL = 'http://localhost:3000/api/gemini/query';
+const APP_URL = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 async function callChat(question) {
   const res = await fetch(APP_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: question, userRole: 'Functional Consultant', history: [], backendTarget: 'BOTH' }) });
   const raw = await res.text();

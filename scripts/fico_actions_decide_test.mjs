@@ -1,5 +1,5 @@
-const APP_URL = 'http://localhost:3000/api/gemini/query';
-const DECIDE_URL = 'http://localhost:3000/api/fico-action/decide';
+const APP_URL = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
+const DECIDE_URL = `http://localhost:${process.env.APP_PORT || 3000}/api/fico-action/decide`;
 
 async function callChat(question) {
   const res = await fetch(APP_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: question, userRole: 'Functional Consultant', history: [], backendTarget: 'BOTH' }) });

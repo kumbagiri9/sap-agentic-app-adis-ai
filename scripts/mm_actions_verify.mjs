@@ -1,5 +1,5 @@
 // Verifies the new MM Autonomous Actions + flagship diagnostics.
-const BASE = 'http://localhost:3000/api/gemini/query';
+const BASE = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 
 const questions = [
   "Create a material master for material MAT-9001, description \"Industrial Bracket Assembly\".",

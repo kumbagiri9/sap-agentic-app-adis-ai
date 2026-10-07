@@ -1,5 +1,5 @@
 // Verifies the new TM Autonomous Actions + Late Shipment Diagnosis + Control Tower features.
-const BASE = 'http://localhost:3000/api/gemini/query';
+const BASE = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 
 const questions = [
   "Create a freight order for this shipment.",

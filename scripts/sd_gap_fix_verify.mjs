@@ -1,7 +1,7 @@
 // Verifies the 3 SD gap fixes made this phase: (1) order-creation classifier no longer blocked
 // by "requested delivery" phrasing + rich live verification chain, (2) multi-agent shipment
 // blocker diagnosis, (3) ATP multi-plant resolution with an explicit material.
-const BASE = 'http://localhost:3000/api/gemini/query';
+const BASE = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 
 const questions = [
   "Create an order for Customer 1 for 5 units of Product TG0002, requested delivery in 30 days.",

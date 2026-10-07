@@ -1,5 +1,5 @@
 // Verifies the new BW Data Reconciliation + Executive Supply-Chain Report + stale-dashboard features.
-const BASE = 'http://localhost:3000/api/gemini/query';
+const BASE = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 
 const questions = [
   "Are BW numbers aligned with S/4?",

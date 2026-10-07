@@ -1,7 +1,7 @@
 // Security50 diagnostic — live tests the full "50 Natural-Language Questions for an SAP Security
 // AI Agent" list (Users & Access / Roles & Authorizations / Segregation of Duties / Privileged &
 // Firefighter Access / Audit-Compliance & Risk, 10 each) against the new S/4HANA Security module.
-const APP_URL = 'http://localhost:3000/api/gemini/query';
+const APP_URL = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 async function callChat(question) {
   const res = await fetch(APP_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: question, userRole: 'Functional Consultant', history: [], backendTarget: 'BOTH' }) });
   const raw = await res.text();

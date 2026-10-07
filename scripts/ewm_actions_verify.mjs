@@ -1,5 +1,5 @@
 // Verifies the new EWM Autonomous Actions + Exception Management + Predictive capacity features.
-const BASE = 'http://localhost:3000/api/gemini/query';
+const BASE = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 
 const questions = [
   "Will we finish today's outbound orders before carrier cutoff?",

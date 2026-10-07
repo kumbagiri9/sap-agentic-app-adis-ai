@@ -24,7 +24,7 @@ type TestRow = {
   reason: string;
 };
 
-const APP_URL = 'http://localhost:3000/api/gemini/query';
+const APP_URL = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 const S4_HOST = 'https://mmc-s4sap11.mmc.1stbasis.com:44300';
 
 const questions: { q: string; category: Category }[] = [

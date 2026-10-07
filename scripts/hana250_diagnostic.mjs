@@ -38,7 +38,7 @@ async function runOne({ mod, q }) {
   const started = Date.now();
   let rec;
   try {
-    const res = await fetch('http://localhost:3000/api/gemini/query', {
+    const res = await fetch(`http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: `HANA DB Intelligence: ${q}`, userRole: 'Administrator', backendTarget: 'BOTH' })
     });

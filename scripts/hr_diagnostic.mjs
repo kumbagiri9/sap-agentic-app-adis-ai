@@ -2,7 +2,7 @@
 // OData-service functions: Workforce Person, Workforce Organizational Assignment, Business
 // Partner, Workforce Daily Availability, Workforce Availability Integration, Bank Details,
 // Company Code, Workforce Person SkillTag, and Basic Master Data for Workforce.
-const APP_URL = 'http://localhost:3000/api/gemini/query';
+const APP_URL = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 async function callChat(question) {
   const res = await fetch(APP_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: question, userRole: 'Functional Consultant', history: [], backendTarget: 'BOTH' }) });
   const raw = await res.text();

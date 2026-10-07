@@ -106,7 +106,7 @@ const QUESTIONS = process.argv[3] === 'abap' ? ABAP_QUESTIONS : process.argv[3] 
 const NOT_LIVE_TYPES = new Set(['fico_service_unavailable', 'hana_db_unavailable', 'error', 'live_sap_unavailable']);
 
 async function ask(query) {
-  const res = await fetch('http://localhost:3000/api/gemini/query', {
+  const res = await fetch(`http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, userRole: 'Administrator', backendTarget: 'BOTH' })
   });

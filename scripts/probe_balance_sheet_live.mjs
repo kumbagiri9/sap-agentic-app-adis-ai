@@ -12,7 +12,7 @@ function loadEnv() {
 }
 loadEnv();
 
-const APP_URL = 'http://localhost:3000/api/gemini/query';
+const APP_URL = `http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`;
 
 async function ask(question) {
   const res = await fetch(APP_URL, {

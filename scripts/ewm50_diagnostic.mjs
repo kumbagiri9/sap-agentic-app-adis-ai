@@ -1,5 +1,5 @@
 async function call(q, backendTarget = 'BOTH') {
-  const res = await fetch('http://localhost:3000/api/gemini/query', {
+  const res = await fetch(`http://localhost:${process.env.APP_PORT || 3000}/api/gemini/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query: q, userRole: 'Functional Consultant', history: [], backendTarget })
