@@ -120,7 +120,7 @@ export class SapEccTableGateway {
 
   constructor() {
     this.initializeCatalog();
-    this.initializeDefaultData();
+    // initializeDefaultData() (demo rows) is intentionally not loaded: every read goes to live ECC via liveTableReader.
   }
 
   public setLiveTableReader(reader: LiveSapTableReader): void {

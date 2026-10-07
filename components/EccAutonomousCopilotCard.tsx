@@ -104,6 +104,9 @@ interface EccCardProps {
   data?: any;
 }
 
+// Tabs that show live ECC data (IDocs, table reads) or standard SAP know-how (T-code catalog).
+const LIVE_TABS = new Set(['table_reader', 'idoc_workflow', 'tcodes']);
+
 export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
   // This component only runs in the browser: the live ECC RFC gateway is server-only (spawns a
   // Python/COM process), so any eccService.* call here that reaches the live gateway will always
@@ -114,11 +117,11 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
 
   const [activeTab, setActiveTab] = useState<
     'agent_loop' | 'safety_interceptor' | 'nli_understanding' | 'semantic_catalog' | 'hitl_governance' | 'domain_router' | 'pipeline' | 'basis_agent' | 'telemetry' | 'discovery' | 'bapi_schema' | 'table_reader' | 'bapi_runner' | 'auth_validator' | 'enhancements' | 'idoc_workflow' | 'batch_jobs' | 'abap_workbench' | 'tcodes'
-  >('agent_loop');
+  >(Array.isArray(data) ? 'tcodes' : data?.idocs ? 'idoc_workflow' : 'table_reader');
   const [selectedModule, setSelectedModule] = useState<string>('ALL');
   const [isPinging, setIsPinging] = useState<boolean>(false);
   const [pingResult, setPingResult] = useState<any>(null);
-  const [customTcode, setCustomTcode] = useState<string>('VA03');
+  const [customTcode, setCustomTcode] = useState<string>('');
 
   // Natural-Language Intent Understanding (NLI) State
   const [nliPrompt, setNliPrompt] = useState<string>("How many orders from last week haven't shipped yet?");
@@ -220,19 +223,10 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
   });
 
   // Table Reader State
-  const [selectedTable, setSelectedTable] = useState<string>('VBAK');
-  const [selectedFields, setSelectedFields] = useState<string>('VBELN, ERDAT, ERNAM, AUART, NETWR, WAERK, VKORG, KUNNR');
-  const [whereClause, setWhereClause] = useState<string>("VKORG = '1000'");
-  const [tableReadResult, setTableReadResult] = useState<SapEccTableReadResult | null>(() => {
-    if (data?.tableName && data?.dataRows) return data;
-    // This component only runs in the browser: the live ECC RFC gateway is server-only, so a
-    // fallback call here (when no matching data prop was passed in) would always throw.
-    try {
-      return eccService.readTable('VBAK', ['VBELN', 'ERDAT', 'AUART', 'NETWR', 'WAERK', 'VKORG', 'KUNNR'], "VKORG = '1000'");
-    } catch {
-      return null;
-    }
-  });
+  const [selectedTable, setSelectedTable] = useState<string>(data?.tableName || '');
+  const [selectedFields, setSelectedFields] = useState<string>(Array.isArray(data?.requestedFields) ? data.requestedFields.join(', ') : '');
+  const [whereClause, setWhereClause] = useState<string>(data?.optionsWhereClause || '');
+  const [tableReadResult, setTableReadResult] = useState<SapEccTableReadResult | null>(() => (data?.tableName && data?.dataRows ? data : null));
   const [tableReadError, setTableReadError] = useState<string | null>(null);
 
   // BAPI Runner State
@@ -384,7 +378,7 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
     }
   }, [data]);
 
-  const rawReport = data?.requestId || data?.system ? data : eccService.getAutonomousReport();
+  const rawReport = data?.requestId || data?.system ? data : null;
   const sys = rawReport?.system || (data?.systemId ? data : eccService.getSystemStatus());
   const [liveSys, setLiveSys] = useState<any>(null);
   useEffect(() => {
@@ -392,7 +386,15 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
     fetch('/api/ecc/status').then(r => r.ok ? r.json() : null).then(s => { if (!cancelled) setLiveSys(s); }).catch(() => {});
     return () => { cancelled = true; };
   }, []);
-  const transactionsCatalog = rawReport?.transactionsCatalog || eccService.getTransactions();
+  // T-codes come from the server's live TSTC/TSTCT read (or a live chat result).
+  const [liveTcodes, setLiveTcodes] = useState<any[]>(Array.isArray(data) && data[0]?.tcode ? data : []);
+  useEffect(() => {
+    if (Array.isArray(data) && data[0]?.tcode) return;
+    let cancelled = false;
+    fetch('/api/ecc/transactions').then(r => r.ok ? r.json() : []).then(t => { if (!cancelled && Array.isArray(t)) setLiveTcodes(t); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [data]);
+  const transactionsCatalog = liveTcodes;
 
   const handlePing = async () => {
     setIsPinging(true);
@@ -423,12 +425,16 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
     setBapiSchemaResult(res);
   };
 
-  const handleExecuteTableRead = () => {
+  const handleExecuteTableRead = async () => {
     setTableReadError(null);
+    if (!selectedTable.trim()) { setTableReadError('Enter a table name.'); return; }
     try {
       const fieldsArr = selectedFields.split(',').map(f => f.trim()).filter(Boolean);
       const optionsArr = whereClause.trim() ? [whereClause.trim()] : [];
-      const res = eccService.readTable(selectedTable, fieldsArr, optionsArr);
+      // RFC_READ_TABLE runs on the server; the browser has no RFC access.
+      const r = await fetch('/api/ecc/agent/read-table', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tableName: selectedTable, fields: fieldsArr, options: optionsArr }) });
+      const res = await r.json();
+      if (!r.ok) { setTableReadError(String(res.error || `HTTP ${r.status}`).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')); return; }
       setTableReadResult(res);
     } catch (err: any) {
       setTableReadError(err.message || 'Error executing RFC_READ_TABLE');
@@ -765,15 +771,13 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
 
       {/* Ping Status Alert if tested */}
       {pingResult && (
-        <div className="bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 border-b border-emerald-200 dark:border-emerald-900/50 flex items-center justify-between text-xs">
-          <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-mono">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <span>
-              Real-time Ping to <strong>{pingResult.host || sys.host}:{pingResult.port || sys.port}</strong> successful ({pingResult.latencyMs || pingResult.responseTimeMs || 42}ms) — Technical User: <strong>AI_AGENT_RW</strong> (Client {pingResult.client || sys.client})
-            </span>
+        <div className={`${pingResult.success ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-300' : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-300'} px-4 py-2.5 border-b flex items-center justify-between text-xs`}>
+          <div className="flex items-center gap-2 font-mono">
+            <CheckCircle2 className="w-4 h-4" />
+            <span>{pingResult.message || (pingResult.success ? 'ECC reachable.' : 'ECC not reachable.')}</span>
           </div>
-          <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold uppercase tracking-wider">
-            HTTP {pingResult.status || pingResult.httpStatus || 200} OK
+          <span className="text-[11px] font-semibold uppercase tracking-wider">
+            {pingResult.status ? `HTTP ${pingResult.status}` : ''}{typeof pingResult.latencyMs === 'number' ? ` \u00b7 ${pingResult.latencyMs} ms` : ''}
           </span>
         </div>
       )}
@@ -800,7 +804,7 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
           { id: 'batch_jobs', label: 'Batch Jobs (SM37)', icon: Clock },
           { id: 'abap_workbench', label: 'ABAP Workbench (SE38)', icon: FileCode },
           { id: 'tcodes', label: 'T-Code Catalog', icon: Terminal }
-        ].map((tab) => {
+        ].filter(tab => LIVE_TABS.has(tab.id)).map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           return (

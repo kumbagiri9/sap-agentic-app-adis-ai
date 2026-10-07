@@ -431,6 +431,17 @@ async function startServer() {
     }
   });
 
+  // These ECC endpoints are backed by static/simulated content, not live ECC reads, so they are
+  // refused instead of returning data that did not come from the ECC system.
+  app.use([
+    '/api/ecc/report', '/api/ecc/sd/customizing-audit', '/api/ecc/sd/otc-360', '/api/ecc/sd/customer-360',
+    '/api/ecc/sd/analytics', '/api/ecc/sd/returns', '/api/ecc/sd/action', '/api/ecc/sd/explain-delay',
+    '/api/ecc/sd/explain-pricing', '/api/ecc/agent/discover-metadata', '/api/ecc/agent/bapi-schema',
+    '/api/ecc/agent/execute-bapi', '/api/ecc/agent/read-abap-code', '/api/ecc/agent/write-abap-code'
+  ], (req, res) => {
+    res.status(501).json({ error: `${req.baseUrl} is not available: it does not read live SAP ECC data. Use the live ECC chat agent or the table reader instead.` });
+  });
+
   app.get("/api/ecc/report", (req, res) => {
     const report = eccService.getAutonomousReport();
     res.json(report);
@@ -442,8 +453,11 @@ async function startServer() {
 
   app.get("/api/ecc/transactions", (req, res) => {
     const module = (req.query.module as string) || 'ALL';
-    const txs = eccService.getTransactions(module);
-    res.json(txs);
+    try {
+      res.json(eccService.getLiveTransactions(module));
+    } catch (err: any) {
+      res.status(502).json({ error: String(err?.message || err).replace(/^\[LIVE SAP REQUIRED\]\s*/, '') });
+    }
   });
 
   app.get("/api/ecc/tcode-url", (req, res) => {
@@ -523,12 +537,14 @@ async function startServer() {
   });
 
   app.get("/api/ecc/sd/atp-check", (req, res) => {
-    const material = (req.query.material as string) || 'DPC-100';
-    const plant = (req.query.plant as string) || '1000';
-    const qty = req.query.qty ? parseFloat(req.query.qty as string) : 10;
-    const date = req.query.date as string;
-    const atpResult = eccService.checkAtpAvailability(material, plant, qty, date);
-    res.json(atpResult);
+    const material = String(req.query.material || '').trim();
+    if (!material) return res.status(400).json({ error: 'A material number is required.' });
+    try {
+      const atpResult = eccService.checkAtpAvailability(material, (req.query.plant as string) || undefined, req.query.qty ? parseFloat(req.query.qty as string) : undefined, req.query.date as string);
+      res.json(atpResult);
+    } catch (err: any) {
+      res.status(400).json({ error: String(err?.message || err).replace(/^\[LIVE SAP REQUIRED\]\s*/, '') });
+    }
   });
 
   app.get("/api/ecc/sd/document-flow/:docNo", (req, res) => {

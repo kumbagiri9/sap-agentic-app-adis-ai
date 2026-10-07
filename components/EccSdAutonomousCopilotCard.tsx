@@ -58,10 +58,10 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
                            (typeof data?.salesOrder === 'string' ? data.salesOrder : undefined) ||
                            data?.salesOrderNo ||
                            data?.orderId ||
-                           (data?.items && data?.salesOrder ? data.salesOrder : '0000005007');
+                           (data?.items && data?.salesOrder ? data.salesOrder : '');
 
   const [selectedOrderId, setSelectedOrderId] = useState<string>(extractedOrderId);
-  const [selectedCustomerNo, setSelectedCustomerNo] = useState<string>('0000001000');
+  const [selectedCustomerNo, setSelectedCustomerNo] = useState<string>('');
   const [orderSearchQuery, setOrderSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [analyticsTimeframe, setAnalyticsTimeframe] = useState<string>('THIS_MONTH');
@@ -72,9 +72,9 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
   const [isExecutingAction, setIsExecutingAction] = useState<boolean>(false);
   
   // ATP Checker States
-  const [atpMaterial, setAtpMaterial] = useState<string>('DPC-100');
-  const [atpPlant, setAtpPlant] = useState<string>('1000');
-  const [atpQty, setAtpQty] = useState<number>(15);
+  const [atpMaterial, setAtpMaterial] = useState<string>(data?.material || '');
+  const [atpPlant, setAtpPlant] = useState<string>('');
+  const [atpQty, setAtpQty] = useState<number>(0);
   const [atpResult, setAtpResult] = useState<SapEccAtpCheckResult | null>(null);
   const [isLoadingAtp, setIsLoadingAtp] = useState<boolean>(false);
 
@@ -82,7 +82,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
   const [customizingFilter, setCustomizingFilter] = useState<string>('ALL');
 
   // Custom T-Code input
-  const [customTcode, setCustomTcode] = useState<string>('VA03');
+  const [customTcode, setCustomTcode] = useState<string>('');
 
   // Determine initial data payload
   const isDirectReport = data?.kpis && data?.recentSalesOrders;
@@ -135,11 +135,11 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
   // If input data was specifically an order detail or specialized view, auto-switch tab
   useEffect(() => {
     if (isDirectOtc360) {
-      const orderNo = data.salesOrder?.salesOrder || data.salesOrder?.salesOrderNo || (typeof data.salesOrder === 'string' ? data.salesOrder : '0000005007');
+      const orderNo = data.salesOrder?.salesOrder || data.salesOrder?.salesOrderNo || (typeof data.salesOrder === 'string' ? data.salesOrder : '');
       setSelectedOrderId(orderNo);
       setActiveTab('otc360');
     } else if (isDirectCustomer360) {
-      setSelectedCustomerNo(data.customer?.customerNo || '0000001000');
+      setSelectedCustomerNo(data.customer?.customerNo || '');
       setActiveTab('customer360');
     } else if (isDirectAnalytics) {
       setActiveTab('analytics');
@@ -149,7 +149,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
       setActionProposal(data);
       setActiveTab('actions');
     } else if (isDirectOrder) {
-      const orderNo = typeof data.salesOrder === 'string' ? data.salesOrder : (data.salesOrder?.salesOrder || '0000005007');
+      const orderNo = typeof data.salesOrder === 'string' ? data.salesOrder : (data.salesOrder?.salesOrder || '');
       setSelectedOrderId(orderNo);
       setActiveTab('detail');
     } else if (isDirectDeliveries) {
@@ -175,13 +175,19 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
     safeEccCall(() => eccService.getSalesOrderDetail(selectedOrderId), undefined) ||
     allOrders[0];
 
-  const handleRunAtp = () => {
+  const handleRunAtp = async () => {
+    if (!atpMaterial.trim()) return;
     setIsLoadingAtp(true);
-    setTimeout(() => {
-      const res = safeEccCall(() => eccService.checkAtpAvailability(atpMaterial, atpPlant, atpQty), null);
-      setAtpResult(res);
+    try {
+      // Stock is read live by the server (MARD/MARC/MAKT/MARA); the browser has no RFC access.
+      const qs = new URLSearchParams({ material: atpMaterial.trim(), ...(atpPlant.trim() ? { plant: atpPlant.trim() } : {}), ...(atpQty ? { qty: String(atpQty) } : {}) });
+      const r = await fetch(`/api/ecc/sd/atp-check?${qs}`);
+      setAtpResult(r.ok ? await r.json() : null);
+    } catch {
+      setAtpResult(null);
+    } finally {
       setIsLoadingAtp(false);
-    }, 200);
+    }
   };
 
   const filteredOrders = allOrders.filter(o => {
@@ -222,7 +228,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
                 <h2 className="text-lg font-bold tracking-tight text-white">SAP ECC SD AI Specialist</h2>
                 <span className="px-2 py-0.5 text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 rounded-full flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
-                  LIVE ECC 6.0 (Client 800)
+                  LIVE ECC (Client {sys.client})
                 </span>
                 <span className="px-2 py-0.5 text-xs font-medium bg-blue-500/20 text-blue-200 border border-blue-400/20 rounded-md">
                   SD Full-Lifecycle
@@ -248,8 +254,8 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
           </div>
         </div>
 
-        {/* Live SD KPIs Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4 pt-3 border-t border-blue-800/30">
+        {/* Live SD KPIs Bar (only when the server returned a live dashboard) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-4 pt-3 border-t border-blue-800/30" style={isDirectReport ? undefined : { display: 'none' }}>
           <div className="bg-white/5 backdrop-blur-sm p-2.5 rounded-lg border border-white/10">
             <div className="flex items-center justify-between">
               <span className="text-[11px] text-blue-200 font-medium">Total Orders</span>
@@ -267,9 +273,9 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
               <DollarSign className="w-3.5 h-3.5 text-emerald-400" />
             </div>
             <p className="text-lg font-bold text-emerald-300 mt-0.5">
-              €{dashboardReport.kpis.totalOpenValueUsd.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              {dashboardReport.kpis.totalOpenValueUsd.toLocaleString(undefined, { minimumFractionDigits: 2 })}
             </p>
-            <span className="text-[10px] text-blue-200 font-mono">Sales Area 1000/10/00</span>
+            <span className="text-[10px] text-blue-200 font-mono">Order currency (VBAK-WAERK)</span>
           </div>
 
           <div className="bg-white/5 backdrop-blur-sm p-2.5 rounded-lg border border-white/10">
@@ -278,7 +284,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
               <Truck className="w-3.5 h-3.5 text-amber-400" />
             </div>
             <p className="text-lg font-bold text-amber-300 mt-0.5">{dashboardReport.kpis.pendingDeliveriesCount} Outbound</p>
-            <span className="text-[10px] text-slate-300">Plant 1000 Berlin</span>
+            <span className="text-[10px] text-slate-300">LIKP</span>
           </div>
 
           <div className="bg-white/5 backdrop-blur-sm p-2.5 rounded-lg border border-white/10">
@@ -296,6 +302,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
       <div className="flex overflow-x-auto border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 px-4 pt-2 gap-1 text-xs">
         <button
           id="tab-ecc-sd-otc360"
+          style={{ display: 'none' }}
           onClick={() => setActiveTab('otc360')}
           className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition-colors whitespace-nowrap ${
             activeTab === 'otc360'
@@ -309,6 +316,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
 
         <button
           id="tab-ecc-sd-customer360"
+          style={{ display: 'none' }}
           onClick={() => setActiveTab('customer360')}
           className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition-colors whitespace-nowrap ${
             activeTab === 'customer360'
@@ -322,6 +330,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
 
         <button
           id="tab-ecc-sd-analytics"
+          style={{ display: 'none' }}
           onClick={() => setActiveTab('analytics')}
           className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition-colors whitespace-nowrap ${
             activeTab === 'analytics'
@@ -335,6 +344,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
 
         <button
           id="tab-ecc-sd-returns"
+          style={{ display: 'none' }}
           onClick={() => setActiveTab('returns')}
           className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition-colors whitespace-nowrap ${
             activeTab === 'returns'
@@ -348,6 +358,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
 
         <button
           id="tab-ecc-sd-actions"
+          style={{ display: 'none' }}
           onClick={() => setActiveTab('actions')}
           className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition-colors whitespace-nowrap ${
             activeTab === 'actions'
@@ -426,6 +437,7 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
 
         <button
           id="tab-ecc-sd-customizing"
+          style={{ display: 'none' }}
           onClick={() => setActiveTab('customizing')}
           className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition-colors whitespace-nowrap ${
             activeTab === 'customizing'
@@ -1865,17 +1877,14 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-slate-500">Material Number / ID</label>
-                  <select
+                  <input
                     id="select-ecc-atp-material"
+                    type="text"
                     value={atpMaterial}
-                    onChange={e => setAtpMaterial(e.target.value)}
+                    onChange={e => setAtpMaterial(e.target.value.toUpperCase())}
+                    placeholder="Material number"
                     className="w-full mt-1 p-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-md font-mono"
-                  >
-                    <option value="DPC-100">DPC-100 (Dual-Core Controller)</option>
-                    <option value="CAB-OPT-20">CAB-OPT-20 (Optic Fiber Cable)</option>
-                    <option value="SRV-IND-400">SRV-IND-400 (Edge Server 4U)</option>
-                    <option value="ECU-HEAVY-90">ECU-HEAVY-90 (Commercial ECU Pro)</option>
-                  </select>
+                  />
                 </div>
 
                 <div>
@@ -1884,19 +1893,21 @@ export const EccSdAutonomousCopilotCard: React.FC<EccSdCardProps> = ({ data }) =
                     id="input-ecc-atp-plant"
                     type="text"
                     value={atpPlant}
-                    onChange={e => setAtpPlant(e.target.value)}
+                    onChange={e => setAtpPlant(e.target.value.toUpperCase())}
+                    placeholder="All plants"
                     className="w-full mt-1 p-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-md font-mono"
                   />
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-slate-500">Requested Quantity (ST)</label>
+                  <label className="text-xs font-semibold text-slate-500">Requested Quantity</label>
                   <input
                     id="input-ecc-atp-qty"
                     type="number"
-                    min={1}
-                    value={atpQty}
-                    onChange={e => setAtpQty(parseInt(e.target.value) || 1)}
+                    min={0}
+                    value={atpQty || ''}
+                    onChange={e => setAtpQty(parseInt(e.target.value) || 0)}
+                    placeholder="Optional"
                     className="w-full mt-1 p-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-md font-mono"
                   />
                 </div>

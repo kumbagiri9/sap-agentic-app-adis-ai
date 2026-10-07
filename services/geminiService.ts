@@ -14397,6 +14397,19 @@ async function recoverWithLiveIntelligence(query: string, onAgentUpdate?: (agent
 }
 
 const S4_ONLY_TOOL_NAMES = new Set(['queryLiveS8HOData', 'generateSalesOrderAnalyticsReport', 'queryUniversalJournalACDOCA']);
+// Tools verified to read live SAP ECC data (RFC_READ_TABLE) or to answer with standard SAP know-how only; nothing else runs in ECC mode.
+const ECC_LIVE_TOOL_NAMES = new Set([
+  'getIdocSummary', 'searchIdocs', 'analyzeIdocFailure', 'reprocessIdocs', 'updateIdocStatus', 'sap_inspect_idoc_workflow',
+  'querySapEccSalesOrders', 'getSapEccSalesOrderDetail', 'querySapEccDeliveries', 'getSapEccDeliveryDetail',
+  'querySapEccBillingDocuments', 'getSapEccBillingDocumentDetail', 'getSapEccCustomerMaster', 'checkSapEccAtpAvailability',
+  'queryEccMaterialMaster', 'queryEccGlDocuments', 'queryEccProductionOrders', 'queryEccInspectionLots', 'queryEccEquipmentList',
+  'queryEccLiveData', 'sap_read_table', 'ecc_rfc_read_table', 'getSapEccTransactions', 'launchSapEccTransaction',
+  'getOrderDetails', 'getInvoiceDetail', 'getDeliveryDetail', 'getInventoryDetails', 'getPurchaseOrderDetail',
+  'getJournalEntryDetail', 'getGlBalanceDetail', 'getCostCenterDetail', 'getProfitCenterDetail', 'getInternalOrderDetail', 'getEmployeeMasterDetail',
+  'searchEnterpriseKnowledge', 'exportToWord'
+]);
+// Result producers that are live ECC data or labelled know-how (agents that run outside the tool loop).
+const ECC_LIVE_RESULT_TOOLS = new Set([...ECC_LIVE_TOOL_NAMES, 'eccLiveData', 'eccLiveForecast', 'localAgentSearch', 'sapKnowledgeHub']);
 const toolResultHasData = (r: ToolResult): boolean => {
   if (!r || r.type === 'error' || r.type === 'fico_service_unavailable' || r.data == null) return false;
   if (Array.isArray(r.data)) return r.data.length > 0;
@@ -14408,7 +14421,11 @@ const toolResultHasData = (r: ToolResult): boolean => {
 function needsEccLiveRecovery(query: string, result: { text: string; toolResults: ToolResult[] }): boolean {
   const trs = result.toolResults || [];
   if (trs.some(r => S4_ONLY_TOOL_NAMES.has(String(r.toolName)) || r.type === 'hana_db_intelligence_report')) return true;
+  // Anything not produced by a verified live ECC tool is not live ECC data.
+  if (trs.some(r => r.type !== 'error' && r.toolName && !ECC_LIVE_RESULT_TOOLS.has(String(r.toolName)))) return true;
   const withData = trs.filter(toolResultHasData);
+  // The ECC connection is read-only: an honest refusal of a change request is the answer.
+  if (!withData.length && /read-only/i.test(result.text || '')) return false;
   if (!withData.length) return !result.text?.trim() || /^Live SAP (response returned no text|request could not be completed)/i.test(result.text.trim());
   // A T-code catalog answers "which transactions", not a business-data question.
   if (withData.every(r => r.type === 'ecc_transactions' || r.toolName === 'getSapEccTransactions') && !/\b(t-?codes?|transactions?|transaction codes?)\b/i.test(query)) return true;
@@ -14427,12 +14444,30 @@ export async function processSapQuery(
   images?: { name: string; type: string; data: string }[],
   backendTarget: SapBackendTarget = 'BOTH'
 ): Promise<{ text: string; toolResults: ToolResult[] }> {
+  // ECC forecasts: projected from live ECC history (the S/4 forecast builders read S/4 OData only).
+  if (backendTarget === 'ECC' && !(images && images.length > 0)) {
+    const { isEccForecastQuestion, isEccDemandQuestion, buildEccSalesForecast, buildEccDemandForecast } = await import('./eccForecastService');
+    if (isEccForecastQuestion(query)) {
+      try {
+        const demand = isEccDemandQuestion(query);
+        onAgentUpdate?.('Intent + Entity Resolution', `Matched an ECC ${demand ? 'material demand' : 'sales revenue'} forecast.`);
+        onAgentUpdate?.('SAP ECC Predictive Agent', demand ? 'Reading live consumption history (MVER) and projecting demand...' : 'Reading live billing history (VBRK) and projecting revenue...');
+        const fc = demand ? buildEccDemandForecast(query) : buildEccSalesForecast(query);
+        if (fc) return fc;
+      } catch (e: any) {
+        console.error('[ECC FORECAST ERROR]', e?.message || e);
+      }
+    }
+  }
   const result = await processSapQueryRouted(query, userRole, history, onAgentUpdate, images, backendTarget);
   if ((result as any).preRouted) return result;
   if (backendTarget === 'ECC' && !(images && images.length > 0) && needsEccLiveRecovery(query, result)) {
     onAgentUpdate?.('Agent Router', 'The answer did not come from live ECC data for this question \u2014 routing to the SAP ECC Live Data Agent...');
     const eccLive = await runEccLiveDataAgent(query, onAgentUpdate);
     if (eccLive.toolResults[0]?.type !== 'error') return eccLive;
+    // Never fall back to non-live content in ECC mode.
+    const nonLive = (result.toolResults || []).filter(r => r.type !== 'error' && r.toolName && !ECC_LIVE_RESULT_TOOLS.has(String(r.toolName)));
+    if (nonLive.length) return { text: `This question could not be answered from live SAP ECC data: ${eccLive.text}`, toolResults: eccLive.toolResults };
   }
   const n = normalizeSdPrompt(query);
   // "Generate a report ..." on any module/topic: always end with a KPI dashboard built from live rows for the asked period.
@@ -14697,6 +14732,7 @@ async function processSapQueryCore(
     const mcpTools: FunctionDeclaration[] = (registry?.tools || [])
       // Preserve strict ECC/S4 backend isolation for dynamically registered MCP tools too.
       .filter(t => backendTarget !== 'S/4HANA' || !t.name.toLowerCase().startsWith('ecc_'))
+      .filter(t => backendTarget !== 'ECC' || ECC_LIVE_TOOL_NAMES.has(t.name))
       .map(t => ({
         name: t.name,
         description: t.description,
@@ -14720,19 +14756,7 @@ async function processSapQueryCore(
       const isS4Specific = name.startsWith('s4_') || name.includes('S8H') || name.includes('UniversalJournal') || name.includes('Cvi') || name.includes('Fico') || name.includes('Pp') || name.includes('Mm') || name.includes('Ewm') || name.includes('Mdg') || name.includes('Qm') || name.includes('Pm') || name.includes('Tm') || name.includes('Ariba') || name.includes('S4Migration');
       
       if (backendTarget === 'ECC') {
-        // Exclude S/4-only tools when ECC is selected — `isS4Specific` was previously computed
-        // but never actually applied here, so ANY S/4-specific tool not in the 3-name manual list
-        // below (e.g. MM/PP/FICO/EWM/MDG/QM/PM/TM/Ariba S/4 tools) remained callable even in pure
-        // ECC mode, letting the model silently pull real S/4HANA data while ECC was selected.
-        if (
-          isS4Specific ||
-          name === 'queryLiveS8HOData' ||
-          name === 'queryUniversalJournalACDOCA' ||
-          name === 'generateSalesOrderAnalyticsReport'
-        ) {
-          return false;
-        }
-        return true;
+        return ECC_LIVE_TOOL_NAMES.has(name);
       }
       if (backendTarget === 'S/4HANA') {
         // Exclude ECC-only tools when S/4HANA is selected
@@ -14741,6 +14765,8 @@ async function processSapQueryCore(
         }
         return true;
       }
+      // BOTH: ECC-specific tools only when they read live ECC data.
+      if (isEccSpecific && !ECC_LIVE_TOOL_NAMES.has(name)) return false;
       return true;
     });
 
@@ -18769,6 +18795,11 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
         let persona = AGENTS.ORCHESTRATOR.name;
 
         try {
+          // The model can emit calls to tools it was not offered; in ECC mode only live ECC tools may execute.
+          const callIsEccSpecific = call.name.toLowerCase().includes('ecc') || call.name.startsWith('sap_');
+          if (!ECC_LIVE_TOOL_NAMES.has(call.name) && (backendTarget === 'ECC' || (backendTarget !== 'S/4HANA' && callIsEccSpecific))) {
+            throw new Error(`[LIVE SAP REQUIRED] Tool ${call.name} is not a live ECC data tool and is blocked in ECC mode.`);
+          }
           if (call.name === 'getIdocSummary') {
             if (backendTarget === 'ECC' || qLower.includes('ecc')) {
               onAgentUpdate?.(AGENTS.IDOC_EXPERT.name, "Monitoring live SAP ECC (Client 800) IDoc integration health (WE02/WE05)...");
@@ -20802,8 +20833,8 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
             type = 'ecc_autonomous_report';
             persona = AGENTS.ECC_AGENT.name;
           } else if (call.name === 'getSapEccTransactions') {
-            onAgentUpdate?.(AGENTS.ECC_AGENT.name, `Retrieving executable SAP ECC transaction catalog for module ${(call.args.module as string) || 'ALL'}...`);
-            resultData = eccService.getTransactions(call.args.module as string);
+            onAgentUpdate?.(AGENTS.ECC_AGENT.name, `Reading SAP ECC transactions from TSTC/TSTCT for module ${(call.args.module as string) || 'ALL'}...`);
+            resultData = eccService.getLiveTransactions(call.args.module as string);
             type = 'ecc_transactions';
             persona = AGENTS.ECC_AGENT.name;
           } else if (call.name === 'launchSapEccTransaction') {

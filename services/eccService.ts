@@ -563,6 +563,45 @@ export class EccService {
     return this.transactions.filter(t => t.module.toUpperCase() === moduleFilter.toUpperCase());
   }
 
+  // Server-side: the catalogue's T-codes checked against live TSTC, with SAP's own TSTCT texts.
+  public getLiveTransactions(moduleFilter?: string): SapEccTransaction[] {
+    const wanted = this.getTransactions(moduleFilter);
+    if (!wanted.length) return [];
+    const codes = wanted.map(t => t.tcode.toUpperCase());
+    // Each gateway WHERE clause must fit one 72-char RFC_READ_TABLE OPTIONS line.
+    const readChunked = (tableName: string, fields: string[], prefix: string) => {
+      const rows: any[] = [];
+      let chunk: string[] = [];
+      const clause = (c: string[]) => `${prefix}TCODE IN ( ${c.map(x => `'${x}'`).join(' , ')} )`;
+      const flush = () => {
+        if (!chunk.length) return;
+        const r = sapEccTableGateway.readTable({ tableName, fields, options: [clause(chunk)], row_limit: 1000, client: this.config.client });
+        rows.push(...(r.dataRows || r.rows || []));
+        chunk = [];
+      };
+      for (const c of codes) {
+        if (chunk.length && clause([...chunk, c]).length > 72) flush();
+        chunk.push(c);
+      }
+      flush();
+      return rows;
+    };
+    const existing = new Map(readChunked('TSTC', ['TCODE', 'PGMNA'], '').map(r => [String(r.TCODE || '').trim(), String(r.PGMNA || '').trim()]));
+    const texts = new Map(readChunked('TSTCT', ['TCODE', 'TTEXT'], "SPRSL = 'E' AND ").map(r => [String(r.TCODE || '').trim(), String(r.TTEXT || '').trim()]));
+    return wanted
+      .filter(t => existing.has(t.tcode.toUpperCase()))
+      .map(t => {
+        const code = t.tcode.toUpperCase();
+        return {
+          ...t,
+          description: texts.get(code) || '',
+          descriptionDetail: existing.get(code) ? `Program ${existing.get(code)}` : '',
+          pfcgAuthObject: '',
+          launchUrl: this.generateTcodeUrl(code)
+        };
+      });
+  }
+
   public getTransactionByTcode(tcode: string): SapEccTransaction | undefined {
     const clean = tcode.trim().toUpperCase();
     return this.transactions.find(t => t.tcode.toUpperCase() === clean);
@@ -587,18 +626,19 @@ export class EccService {
       database: '',
       kernelRelease: '',
       operatingSystem: '',
-      icfStatus: 'Active',
+      // Connectivity and work-process figures are not measured here; /api/ecc/ping and /api/ecc/status report live values.
+      icfStatus: '',
       rfcUrl: this.config.rfcUrl,
-      pingStatus: 'Connected',
-      pingLatencyMs: 42,
-      activeSessionsCount: 6,
-      workProcessesTotal: 24,
-      workProcessesActive: 4,
-      workProcessesIdle: 20,
-      queueDepth: 0,
+      pingStatus: '',
+      pingLatencyMs: undefined as any,
+      activeSessionsCount: undefined as any,
+      workProcessesTotal: undefined as any,
+      workProcessesActive: undefined as any,
+      workProcessesIdle: undefined as any,
+      queueDepth: undefined as any,
       lastChecked: new Date().toISOString(),
-      isLive: true,
-      httpStatus: 200
+      isLive: false,
+      httpStatus: undefined as any
     };
   }
 
@@ -2690,11 +2730,13 @@ export class EccService {
     }
   }
 
-  private fetchLiveSalesOrders(): SapEccSalesOrder[] {
+  private fetchLiveSalesOrders(vbelnKey?: string): SapEccSalesOrder[] {
+    const keyOpt = vbelnKey ? [`VBELN = '${vbelnKey.replace(/[^0-9A-Za-z]/g, '')}'`] : undefined;
     const headerRes = sapEccTableGateway.readTable({
       tableName: 'VBAK',
       fields: ['VBELN', 'AUART', 'VKORG', 'VTWEG', 'SPART', 'KUNNR', 'BSTNK', 'VDATU', 'ERDAT', 'NETWR', 'WAERK'],
       row_limit: 200,
+      options: keyOpt,
       client: this.config.client
     });
     const headers = headerRes.dataRows || headerRes.rows || [];
@@ -2704,6 +2746,7 @@ export class EccService {
       tableName: 'VBAP',
       fields: ['VBELN', 'POSNR', 'MATNR', 'ARKTX', 'KWMENG', 'VRKME', 'NETWR', 'WAERK', 'WERKS', 'LGORT'],
       row_limit: 2000,
+      options: keyOpt,
       client: this.config.client
     });
     const items = itemRes.dataRows || itemRes.rows || [];
@@ -3108,7 +3151,11 @@ export class EccService {
     const digits = str.replace(/\D/g, '');
     const clean = (digits || str).padStart(10, '0');
     
-    // 1. Exact or normalized matching against live ECC sales orders
+    // Direct live key read (VBAK/VBAP WHERE VBELN = ...), then the recent-order list.
+    if (/^\d+$/.test(clean)) {
+      const direct = this.fetchLiveSalesOrders(clean);
+      if (direct.length) return direct[0];
+    }
     const found = this.eccSalesOrders.find(o => 
       o.salesOrder === clean || 
       o.salesOrder === str ||
@@ -3207,16 +3254,20 @@ export class EccService {
     );
   }
 
-  public checkAtpAvailability(material: string, plant: string = '1000', requestedQty: number = 10, deliveryDate?: string): SapEccAtpCheckResult {
-    const matClean = material.trim().toUpperCase();
-    const reqDate = deliveryDate || new Date(Date.now() + 5 * 86400000).toISOString().split('T')[0];
+  public checkAtpAvailability(material: string, plant?: string, requestedQty?: number, deliveryDate?: string): SapEccAtpCheckResult {
+    const raw = material.trim().toUpperCase();
+    // Numeric material numbers are stored with leading zeros (18 characters) in ECC.
+    const matClean = /^\d+$/.test(raw) ? raw.padStart(18, '0') : raw;
+    const plantClean = (plant || '').trim().toUpperCase();
+    const plantFilter = plantClean ? [`AND WERKS = '${plantClean.replace(/'/g, "''")}'`] : [];
+    const matFilter = `MATNR = '${matClean.replace(/'/g, "''")}'`;
 
-    // Live MARD (plant/storage-location stock) + MARC (safety stock/reorder) + MAKT (description) — no hardcoded stock levels.
+    // Live MARD (storage-location stock), MARC (safety stock), MAKT (description), MARA (base unit).
     const mardRes = sapEccTableGateway.readTable({
       tableName: 'MARD',
       fields: ['MATNR', 'WERKS', 'LGORT', 'LABST', 'INSME', 'SPEME'],
-      filters: [`MATNR = '${matClean}'`, `WERKS = '${plant}'`],
-      row_limit: 50,
+      filters: [matFilter, ...plantFilter],
+      row_limit: 1000,
       client: this.config.client
     });
     const mardRows = mardRes.dataRows || mardRes.rows || [];
@@ -3224,54 +3275,58 @@ export class EccService {
     const marcRes = sapEccTableGateway.readTable({
       tableName: 'MARC',
       fields: ['MATNR', 'WERKS', 'EISBE'],
-      filters: [`MATNR = '${matClean}'`, `WERKS = '${plant}'`],
-      row_limit: 5,
+      filters: [matFilter, ...plantFilter],
+      row_limit: 1000,
       client: this.config.client
     });
-    const marcRow = (marcRes.dataRows || marcRes.rows || [])[0];
+    const marcRows = marcRes.dataRows || marcRes.rows || [];
 
     const maktRes = sapEccTableGateway.readTable({
       tableName: 'MAKT',
       fields: ['MATNR', 'MAKTX'],
-      filters: [`MATNR = '${matClean}'`],
-      row_limit: 5,
+      filters: [matFilter, "AND SPRAS = 'E'"],
+      row_limit: 1,
       client: this.config.client
     });
-    const desc = String((maktRes.dataRows || maktRes.rows || [])[0]?.MAKTX || matClean);
+    const desc = String((maktRes.dataRows || maktRes.rows || [])[0]?.MAKTX || '');
+    const maraRes = sapEccTableGateway.readTable({ tableName: 'MARA', fields: ['MATNR', 'MEINS'], filters: [matFilter], row_limit: 1, client: this.config.client });
+    const baseUnit = String((maraRes.dataRows || maraRes.rows || [])[0]?.MEINS || '');
 
     const totalStock = mardRows.reduce((sum: number, r: any) => sum + Number(r.LABST || 0), 0);
     const reservedStock = mardRows.reduce((sum: number, r: any) => sum + Number(r.INSME || 0) + Number(r.SPEME || 0), 0);
-    const safetyStock = Number(marcRow?.EISBE || 0);
-    const storageLocation = String(mardRows[0]?.LGORT || '');
+    const safetyStock = marcRows.reduce((sum: number, r: any) => sum + Number(r.EISBE || 0), 0);
+    const plants = [...new Set(mardRows.map((r: any) => String(r.WERKS || '').trim()).filter(Boolean))];
 
-    const availableToPromise = Math.max(0, totalStock - safetyStock - reservedStock);
-    const confirmedQty = Math.min(requestedQty, availableToPromise);
+    // Stock-based availability (unrestricted - safety); SAP's ATP rules (CO09) also net open requirements and receipts.
+    const availableToPromise = Math.max(0, totalStock - safetyStock);
+    const reqQty = Number(requestedQty) || 0;
+    const confirmedQty = reqQty ? Math.min(reqQty, availableToPromise) : 0;
 
     return {
       material: matClean,
       materialDescription: desc,
-      plant,
-      storageLocation,
-      requestedQty,
+      plant: plantClean || plants.join(', '),
+      storageLocation: [...new Set(mardRows.map((r: any) => String(r.LGORT || '').trim()).filter(Boolean))].join(', '),
+      requestedQty: reqQty,
       confirmedQty,
-      salesUnit: 'ST',
-      requestedDeliveryDate: reqDate,
-      confirmedDeliveryDate: confirmedQty >= requestedQty ? reqDate : new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0],
+      salesUnit: baseUnit,
+      requestedDeliveryDate: deliveryDate || '',
+      confirmedDeliveryDate: '',
       totalUnrestrictedStock: totalStock,
       safetyStock,
       reservedStock,
-      openSalesRequirements: reservedStock,
+      openSalesRequirements: 0,
       availableToPromiseQty: availableToPromise,
-      checkingRule: 'A (SD Sales Order Check)',
-      scheduleLines: [
+      checkingRule: '',
+      scheduleLines: reqQty ? [
         {
           lineNo: 1,
-          deliveryDate: reqDate,
-          reqQty: requestedQty,
+          deliveryDate: deliveryDate || '',
+          reqQty,
           confQty: confirmedQty,
-          status: confirmedQty >= requestedQty ? 'Confirmed' : confirmedQty > 0 ? 'Partial' : 'Delayed'
+          status: confirmedQty >= reqQty ? 'Covered by stock' : confirmedQty > 0 ? 'Partly covered by stock' : 'Not covered by stock'
         }
-      ]
+      ] : []
     };
   }
 
@@ -3331,7 +3386,7 @@ export class EccService {
       requestId: `ECC-SD-${Date.now().toString().slice(-6)}`,
       timestamp: new Date().toISOString(),
       system: sys,
-      summary: `Autonomous SAP ECC SD Agent is live and synchronized with SAP NetWeaver instance ${this.config.sysId} (Host ${this.config.host}:${this.config.port}, Client ${this.config.client}). Total ${this.eccSalesOrders.length} sales orders tracked across SD sales areas (1000/10/00), with ${openOrders.length} active open orders and full pricing condition (PR00/KONV), ATP availability (CO09), and WebGUI transaction navigation operational.`,
+      summary: `Live read from SAP ECC ${this.config.sysId} client ${this.config.client}: ${this.eccSalesOrders.length} sales orders (VBAK, first page), ${openOrders.length} open.`,
       kpis: {
         totalSalesOrdersCount: this.eccSalesOrders.length,
         openSalesOrdersCount: openOrders.length,
@@ -3343,12 +3398,8 @@ export class EccService {
       recentSalesOrders: this.eccSalesOrders,
       recentDeliveries: this.eccDeliveries,
       recentBillingDocs: this.eccBillingDocuments,
-      topCustomers: [
-        { customerNo: '0000001050', name: 'Siemens Energy AG', revenueYtd: 342000.00, openOrdersValue: 42800.00 },
-        { customerNo: '0000001100', name: 'Daimler Truck AG', revenueYtd: 620000.00, openOrdersValue: 125000.00 },
-        { customerNo: '0000001000', name: 'Becker Berlin AG', revenueYtd: 185000.00, openOrdersValue: 18450.00 },
-        { customerNo: '0000001200', name: 'Bosch Rexroth AG', revenueYtd: 94000.00, openOrdersValue: 6420.00 }
-      ],
+      // Top customers are answered by the live ECC agent (full VBRK aggregation per currency), not here.
+      topCustomers: [],
       isLive: true
     };
   }
