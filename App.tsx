@@ -307,7 +307,7 @@ const getMessageTheme = (content: string) => {
       pillLabel: 'Active Directory Verified'
     };
   }
-  if (lower.includes('warning') || lower.includes('governance') || lower.includes('audit') || lower.includes('compliance') || lower.includes('restricted') || lower.includes('rbac')) {
+  if (lower.includes('warning') || lower.includes('governance') || lower.includes('audit') || lower.includes('compliance') || /\brestricted\b/.test(lower) || lower.includes('rbac')) {
     return {
       border: 'border-l-4 border-l-amber-400 border-amber-200',
       bg: 'bg-amber-50/15',
@@ -1483,6 +1483,7 @@ const App: React.FC = () => {
       content: response.text, 
       toolResults: response.toolResults, 
       provenance: response.provenance,
+      backendTarget: sapBackendTarget,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
     }]);
     
@@ -2723,6 +2724,8 @@ const App: React.FC = () => {
                               }
                               const theme = (msg.toolResults || []).some((r: any) => r?.type === 'sap_knowledge_hub')
                                 ? { border: 'border-l-4 border-l-violet-500 border-violet-200', bg: 'bg-violet-50/10', icon: 'fa-solid fa-book-open text-violet-600', title: 'SAP KNOWLEDGE HUB AGENT', accentText: 'text-violet-700', pillBg: 'bg-violet-50 border-violet-200 text-violet-700', pillLabel: 'SAP Standard Know-How' }
+                                : msg.backendTarget === 'ECC'
+                                ? (t => ({ ...t, title: t.title.replace('S/4HANA INTEGRATION COPILOT', 'SAP ECC INTEGRATION COPILOT') }))(getMessageTheme(msg.content))
                                 : getMessageTheme(msg.content);
 
                               return (

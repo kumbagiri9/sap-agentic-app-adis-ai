@@ -14173,7 +14173,7 @@ function synthesizeLiveDataSummary(results: ToolResult[]): string | null {
       const isEccSource = /ecc/i.test(r.toolName || '') || /ecc/i.test(r.agentName || '') || /^ecc_/i.test(r.type || '');
       const sourceLabel = isEccSource ? 'SAP ECC 6.0 (Client 800)' : 'S/4HANA';
       const tableLabel = (r.data as any)?.table || (r.data as any)?.tableName;
-      return `Live SAP query (${r.toolName}${tableLabel ? ` — ${tableLabel}` : ''}) returned ${arr.length} record${arr.length === 1 ? '' : 's'} from ${sourceLabel}${idField ? ` (e.g. ${idField})` : ''}.`;
+      return `Live SAP query (${r.toolName}${tableLabel ? ` — ${tableLabel}` : ''}) returned ${arr.length} record${arr.length === 1 ? '' : 's'} from ${sourceLabel}${idField ? ` (e.g. ${idField})` : ''}${(r.data as any)?.limitReached ? ` \u2014 the ${arr.length}-row read limit was reached, so more matching records exist in SAP` : ''}.`;
     }
   }
   return null;
@@ -14410,6 +14410,9 @@ function needsEccLiveRecovery(query: string, result: { text: string; toolResults
   if (trs.some(r => S4_ONLY_TOOL_NAMES.has(String(r.toolName)) || r.type === 'hana_db_intelligence_report')) return true;
   const withData = trs.filter(toolResultHasData);
   if (!withData.length) return !result.text?.trim() || /^Live SAP (response returned no text|request could not be completed)/i.test(result.text.trim());
+  // A raw generic table read (first page, no aggregation) does not answer a totals/ranking/breakdown question.
+  const genericOnly = withData.every(r => /^(sap_read_table|ecc_rfc_read_table)$/.test(String(r.toolName)) || r.type === 'ecc_table_data');
+  if (genericOnly && /\b(by|per|top|total|totals|sum|how many|count|number of|average|highest|lowest|largest|most|least|group(ed)?|breakdown|summary|overview)\b/i.test(query)) return true;
   const idocOnly = withData.every(r => /idoc/i.test(`${r.type} ${r.toolName}`));
   return idocOnly && !/\b(idocs?|edi|ale|message types?|edidc|edids|status (5\d|6\d|[0-4]\d))\b/i.test(query);
 }
@@ -18776,6 +18779,15 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
               type = 'idoc_summary';
               persona = AGENTS.IDOC_EXPERT.name;
             }
+          } else if (call.name === 'analyzeIdocFailure' && backendTarget === 'ECC') {
+            onAgentUpdate?.(AGENTS.IDOC_EXPERT.name, `Reading live ECC status records (EDIDC/EDIDS) for IDoc ${call.args.idocId}...`);
+            const r: any = eccService.determineIdocRootCause(String(call.args.idocId || ''));
+            if (!r.filteredIdocs?.length) throw new Error(`[LIVE SAP REQUIRED] IDoc ${call.args.idocId} was not found in ECC table EDIDC.`);
+            resultData = { idocs: r.filteredIdocs.map((i: any) => ({ idocNumber: i.id, direction: i.direction, messageType: i.messageType, status: i.currentStatus, statusDescription: i.errorMessage || i.statuses?.[i.statuses.length - 1]?.description || '', partnerNumber: i.partner, creationDate: i.date })), workflows: [], rootCause: r.rootCause, explanation: r.explanation };
+            type = 'ecc_idoc_workflow';
+            persona = AGENTS.IDOC_EXPERT.name;
+          } else if ((call.name === 'reprocessIdocs' || call.name === 'updateIdocStatus') && backendTarget === 'ECC') {
+            throw new Error('[LIVE SAP REQUIRED] IDoc changes are not executed from this app: the ECC connection is read-only. Reprocess or change the IDoc in SAP (BD87 / WE19), then ask again to see its new live status.');
           } else if (call.name === 'analyzeIdocFailure') {
             onAgentUpdate?.(AGENTS.IDOC_EXPERT.name, `Deep analyzing IDoc ${call.args.idocId} root cause...`);
             const details = await idocService.getIdocDetails(call.args.idocId as string);

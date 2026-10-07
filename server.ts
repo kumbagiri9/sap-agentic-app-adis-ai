@@ -387,9 +387,22 @@ async function startServer() {
   });
 
   // SAP ECC AI Agent API routes
-  app.get("/api/ecc/status", (req, res) => {
-    const status = eccService.getSystemStatus();
-    res.json(status);
+  app.get("/api/ecc/status", async (req, res) => {
+    const status: any = eccService.getSystemStatus();
+    const { eccLiveSystemInfo } = await import("./services/eccLiveConnector");
+    const info = await eccLiveSystemInfo();
+    // Only values SAP reports itself; nothing estimated or defaulted.
+    const live = info ? {
+      systemId: info.RFCSYSID, release: `SAP_BASIS ${info.RFCSAPRL}`, database: info.RFCDBSYS, kernelRelease: info.RFCKERNRL,
+      operatingSystem: info.RFCOPSYS, applicationServer: info.RFCDEST, isLive: true
+    } : { release: '', database: '', kernelRelease: '', operatingSystem: '', isLive: false };
+    res.json({
+      ...status, ...live,
+      host: process.env.SAP_ECC_HOST || status.host, port: process.env.SAP_ECC_PORT || status.port,
+      client: process.env.SAP_ECC_CLIENT || status.client, user: process.env.SAP_ECC_USER || '',
+      instanceNo: process.env.SAP_ECC_INSTANCE_NO || (info?.RFCDEST?.match(/_(\d{2})$/) || [])[1] || status.instanceNo,
+      pingLatencyMs: undefined, activeSessionsCount: undefined, workProcessesTotal: undefined, workProcessesActive: undefined, workProcessesIdle: undefined, queueDepth: undefined
+    });
   });
 
   app.get("/api/ecc/ping", async (req, res) => {
@@ -607,6 +620,26 @@ async function startServer() {
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ECC IDoc agent actions for the ECC card (read-only, live EDIDC/EDIDS/EDID4 via RFC).
+  app.post("/api/ecc/agent/idoc", (req, res) => {
+    const { action, idocNumber = '', messageType = '' } = req.body || {};
+    const criteria = { searchIdocNumber: String(idocNumber || ''), messageType: messageType && messageType !== 'ALL' ? String(messageType) : undefined };
+    try {
+      switch (action) {
+        case 'FIND_FAILED': return res.json(eccService.findFailedIdocs(criteria));
+        case 'STATUS_51': return res.json(eccService.getStatus51Idocs(criteria));
+        case 'EXPLAIN_ERROR': return res.json(eccService.explainIdocError(String(idocNumber)));
+        case 'RELATE_DOCUMENT': return res.json(eccService.relateIdocToBusinessDocument(String(idocNumber)));
+        case 'DETERMINE_ROOT_CAUSE': return res.json(eccService.determineIdocRootCause(String(idocNumber)));
+        case 'REPROCESS_WORKFLOW':
+          return res.status(400).json({ error: 'IDoc reprocessing is not executed from this app: the ECC connection is read-only. Reprocess the IDoc in SAP with BD87 (or program RBDMANI2), then ask again to see its new live status.' });
+        default: return res.status(400).json({ error: `Unknown IDoc action '${action}'.` });
+      }
+    } catch (err: any) {
+      res.status(400).json({ error: String(err?.message || err).replace(/^\[LIVE SAP REQUIRED\]\s*/, '') });
     }
   });
 

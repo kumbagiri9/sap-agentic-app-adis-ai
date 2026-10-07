@@ -4283,7 +4283,9 @@ export class SapEccTableGateway {
     const rawLimit = defaultRowLimitForTable !== undefined
       ? Math.max(Number(callerRawLimit) || 0, defaultRowLimitForTable)
       : (callerRawLimit ?? 50);
-    const rowLimit = Math.min(Math.max(1, Number(rawLimit) || 50), 1000); // hard limit 1000 rows
+    // Callers reading narrow rows for aggregation may opt into larger RFC pages (pageCap).
+    const pageCap = Math.min(Math.max(Number(options.pageCap) || 1000, 1000), 20000);
+    const rowLimit = Math.min(Math.max(1, Number(rawLimit) || 50), pageCap);
     const rawOffset = options.offset ?? options.rowSkip ?? options.row_skips ?? 0;
     const rowOffset = Math.max(0, Number(rawOffset) || 0);
 

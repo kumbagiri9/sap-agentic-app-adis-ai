@@ -582,10 +582,11 @@ export class EccService {
       port: this.config.port,
       client: this.config.client,
       user: this.config.user,
-      release: 'SAP ECC 6.0 (EHP8 / NetWeaver 7.50)',
-      database: 'SAP MaxDB / HANA Single Tenant',
-      kernelRelease: '753_REL',
-      operatingSystem: 'Linux 64-bit (x86_64)',
+      // Release/DB/kernel/OS are filled from SAP's own RFC_SYSTEM_INFO by GET /api/ecc/status.
+      release: '',
+      database: '',
+      kernelRelease: '',
+      operatingSystem: '',
       icfStatus: 'Active',
       rfcUrl: this.config.rfcUrl,
       pingStatus: 'Connected',
@@ -8001,40 +8002,20 @@ ENDFORM.`;
     const searchStat = (status || '').trim();
     const searchWi = (workitemId || '').trim();
 
-    const liveIdocs = eccIdocAgentEngine.getLiveIdocs(this.config.client || '800');
+    const liveIdocs = eccIdocAgentEngine.getLiveIdocs(this.config.client || '800', { status: searchStat, messageType: searchMsg, idocNumber: searchIdoc });
 
     const idocsList = liveIdocs.map(idoc => ({
       idocNumber: idoc.id,
-      direction: (idoc.direction?.toUpperCase() || 'INBOUND') as 'INBOUND' | 'OUTBOUND',
-      messageType: idoc.messageType || idoc.type || idoc.basicType || 'ZMT_FANS',
-      status: idoc.currentStatus || '51',
-      statusDescription: idoc.errorMessage || (idoc.currentStatus === '51' ? 'Application document not posted (Status 51)' : 'IDoc data passed to port (Status 03)'),
-      partnerNumber: idoc.partner || 'LS / /EH7CLNT850'
+      direction: (idoc.direction?.toUpperCase() || '') as 'INBOUND' | 'OUTBOUND',
+      messageType: idoc.messageType || idoc.type || idoc.basicType || '',
+      status: idoc.currentStatus || '',
+      statusDescription: idoc.errorMessage || idoc.statuses?.[idoc.statuses.length - 1]?.description || '',
+      partnerNumber: idoc.partner || '',
+      creationDate: idoc.date || ''
     }));
 
-    const workflowList = [
-      {
-        workitemId: '000000849201',
-        status: 'READY',
-        taskText: 'Approve Purchase Order 4500017892 exceeding USD 25,000 threshold',
-        task: 'TS20000118',
-        agent: 'AI_AGENT_RW'
-      },
-      {
-        workitemId: '000000849202',
-        status: 'COMPLETED',
-        taskText: 'Automatic Billing Block Release for Standard Sales Order 5007',
-        task: 'TS00008267',
-        agent: 'WF-BATCH'
-      },
-      {
-        workitemId: '000000849203',
-        status: 'IN_PROCESS',
-        taskText: 'Quality Notification Inspection Lot Decision for Batch #LOT-9921',
-        task: 'TS00008068',
-        agent: 'QM_INSPECTOR'
-      }
-    ];
+    // SAP Business Workflow work items (SWWWIHEAD) are not read by this agent, so none are listed.
+    const workflowList: { workitemId: string; status: string; taskText: string; task: string; agent: string }[] = [];
 
     const filteredIdocs = idocsList.filter(idoc => {
       const matchNum = !searchIdoc || idoc.idocNumber.includes(searchIdoc);
@@ -8047,17 +8028,18 @@ ENDFORM.`;
       return !searchWi || wf.workitemId.includes(searchWi);
     });
 
-    const primaryIdoc = filteredIdocs[0] || idocsList[0];
+    const primaryIdoc = filteredIdocs[0];
 
     return {
-      idocNumber: primaryIdoc?.idocNumber || searchIdoc || '0000000002507746',
-      messageType: primaryIdoc?.messageType || searchMsg || 'ZMT_FANS',
-      direction: (primaryIdoc?.direction as any) || 'INBOUND',
-      status: primaryIdoc?.status || '51',
-      statusDescription: primaryIdoc?.statusDescription || 'Application document not posted (Status 51)',
-      partner: primaryIdoc?.partnerNumber || 'LS / /EH7CLNT850',
-      creationDate: '2025-12-02',
-      idocs: filteredIdocs.length > 0 ? filteredIdocs : idocsList,
+      idocNumber: primaryIdoc?.idocNumber || '',
+      messageType: primaryIdoc?.messageType || '',
+      direction: (primaryIdoc?.direction as any) || '',
+      status: primaryIdoc?.status || '',
+      statusDescription: primaryIdoc?.statusDescription || '',
+      partner: primaryIdoc?.partnerNumber || '',
+      creationDate: primaryIdoc?.creationDate || '',
+      limitReached: liveIdocs.length >= 1000,
+      idocs: filteredIdocs,
       workflows: filteredWorkflows,
       workflowItems: filteredWorkflows.map(w => ({
         workitemId: w.workitemId,

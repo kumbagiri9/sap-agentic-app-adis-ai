@@ -292,21 +292,16 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
 
   // IDoc & Workflow State
   const [idocSearch, setIdocSearch] = useState<string>('');
-  const [idocMsgType, setIdocMsgType] = useState<string>('ORDERS');
+  const [idocMsgType, setIdocMsgType] = useState<string>('ALL');
   const [idocWorkflowResult, setIdocWorkflowResult] = useState<SapEccIdocWorkflowResult | null>(() => {
     if (data?.idocs || data?.workflows) return data;
     return null;
   });
-  const [idocAgentResult, setIdocAgentResult] = useState<SapEccIdocAgentExecutionResult | null>(() => {
-    // Same reasoning as tableReadResult above: this always throws in the browser.
-    try {
-      return eccService.findFailedIdocs();
-    } catch {
-      return null;
-    }
-  });
+  const [idocAgentResult, setIdocAgentResult] = useState<SapEccIdocAgentExecutionResult | null>(null);
+  const [idocActionError, setIdocActionError] = useState<string | null>(null);
+  const [idocRowsShown, setIdocRowsShown] = useState<number>(100);
   const [idocAgentActiveAction, setIdocAgentActiveAction] = useState<SapEccIdocAgentAction>('FIND_FAILED');
-  const [idocSelectedDocNum, setIdocSelectedDocNum] = useState<string>('0000000000021044');
+  const [idocSelectedDocNum, setIdocSelectedDocNum] = useState<string>('');
   const [idocReprocessLoading, setIdocReprocessLoading] = useState<boolean>(false);
   const [idocAutoFixPrereqs, setIdocAutoFixPrereqs] = useState<boolean>(true);
 
@@ -361,6 +356,22 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
       setActiveTab('enhancements');
     } else if (data.idocs || data.workflows) {
       setIdocWorkflowResult(data);
+      // Rows read live by the server; the browser itself has no RFC access.
+      if (Array.isArray(data.idocs)) {
+        setIdocAgentResult({
+          action: 'FIND_FAILED',
+          timestamp: new Date().toISOString(),
+          totalCount: data.idocs.length,
+          filteredIdocs: data.idocs.map((i: any) => ({
+            id: i.idocNumber, type: i.messageType, messageType: i.messageType, direction: i.direction, currentStatus: i.status,
+            errorMessage: i.statusDescription, partner: i.partnerNumber, date: i.creationDate,
+            statuses: i.statusDescription ? [{ status: i.status, description: i.statusDescription, timestamp: '', userId: '' }] : [],
+            segments: []
+          })),
+          rootCause: data.rootCause,
+          explanation: data.explanation
+        } as any);
+      }
       setActiveTab('idoc_workflow');
     } else if (data.jobs) {
       setBatchJobsResult(data);
@@ -375,6 +386,12 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
 
   const rawReport = data?.requestId || data?.system ? data : eccService.getAutonomousReport();
   const sys = rawReport?.system || (data?.systemId ? data : eccService.getSystemStatus());
+  const [liveSys, setLiveSys] = useState<any>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/ecc/status').then(r => r.ok ? r.json() : null).then(s => { if (!cancelled) setLiveSys(s); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
   const transactionsCatalog = rawReport?.transactionsCatalog || eccService.getTransactions();
 
   const handlePing = async () => {
@@ -630,63 +647,59 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
     if (res) setIdocWorkflowResult(res);
   };
 
-  const handleFindFailedIdocs = () => {
-    setIdocAgentActiveAction('FIND_FAILED');
-    const res = safeEccCall(() => eccService.findFailedIdocs({ searchIdocNumber: idocSearch, messageType: idocMsgType === 'ALL' ? undefined : idocMsgType }), null);
-    if (!res) return;
-    setIdocAgentResult(res);
-    if (res.filteredIdocs.length > 0) {
-      setIdocSelectedDocNum(res.filteredIdocs[0].id);
+  const runIdocAction = async (action: SapEccIdocAgentAction, idocNumber = '') => {
+    setIdocAgentActiveAction(action);
+    setIdocActionError(null);
+    try {
+      const r = await fetch('/api/ecc/agent/idoc', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, idocNumber, messageType: idocMsgType }) });
+      const res = await r.json();
+      if (!r.ok) { setIdocActionError(res.error || `HTTP ${r.status}`); return null; }
+      setIdocAgentResult(res);
+      return res as SapEccIdocAgentExecutionResult;
+    } catch (e: any) {
+      setIdocActionError(e?.message || String(e));
+      return null;
     }
   };
 
-  const handleShowStatus51Idocs = () => {
-    setIdocAgentActiveAction('STATUS_51');
-    const res = safeEccCall(() => eccService.getStatus51Idocs({ searchIdocNumber: idocSearch, messageType: idocMsgType === 'ALL' ? undefined : idocMsgType }), null);
-    if (!res) return;
-    setIdocAgentResult(res);
-    if (res.filteredIdocs.length > 0) {
-      setIdocSelectedDocNum(res.filteredIdocs[0].id);
-    }
+  const handleFindFailedIdocs = async () => {
+    const res = await runIdocAction('FIND_FAILED', idocSearch);
+    if (res && res.filteredIdocs.length > 0) setIdocSelectedDocNum(res.filteredIdocs[0].id);
+  };
+
+  const handleShowStatus51Idocs = async () => {
+    const res = await runIdocAction('STATUS_51', idocSearch);
+    if (res && res.filteredIdocs.length > 0) setIdocSelectedDocNum(res.filteredIdocs[0].id);
+  };
+
+  const pickIdoc = (docNum?: string) => {
+    const targetDoc = docNum || idocSelectedDocNum || idocSearch;
+    if (targetDoc) setIdocSelectedDocNum(targetDoc);
+    else setIdocActionError('Select an IDoc in the table (or type an IDoc number) first.');
+    return targetDoc;
   };
 
   const handleExplainIdocError = (docNum?: string) => {
-    const targetDoc = docNum || idocSelectedDocNum || idocSearch || '0000000000021044';
-    setIdocSelectedDocNum(targetDoc);
-    setIdocAgentActiveAction('EXPLAIN_ERROR');
-    const res = safeEccCall(() => eccService.explainIdocError(targetDoc), null);
-    if (res) setIdocAgentResult(res);
+    const targetDoc = pickIdoc(docNum);
+    if (targetDoc) runIdocAction('EXPLAIN_ERROR', targetDoc);
   };
 
   const handleRelateBusinessDoc = (docNum?: string) => {
-    const targetDoc = docNum || idocSelectedDocNum || idocSearch || '0000000000021044';
-    setIdocSelectedDocNum(targetDoc);
-    setIdocAgentActiveAction('RELATE_DOCUMENT');
-    const res = safeEccCall(() => eccService.relateIdocToBusinessDocument(targetDoc), null);
-    if (res) setIdocAgentResult(res);
+    const targetDoc = pickIdoc(docNum);
+    if (targetDoc) runIdocAction('RELATE_DOCUMENT', targetDoc);
   };
 
   const handleDetermineRootCause = (docNum?: string) => {
-    const targetDoc = docNum || idocSelectedDocNum || idocSearch || '0000000000021044';
-    setIdocSelectedDocNum(targetDoc);
-    setIdocAgentActiveAction('DETERMINE_ROOT_CAUSE');
-    const res = safeEccCall(() => eccService.determineIdocRootCause(targetDoc), null);
-    if (res) setIdocAgentResult(res);
+    const targetDoc = pickIdoc(docNum);
+    if (targetDoc) runIdocAction('DETERMINE_ROOT_CAUSE', targetDoc);
   };
 
-  const handleReprocessWorkflow = async (docNum?: string, bypassApproval?: boolean) => {
-    const targetDoc = docNum || idocSelectedDocNum || idocSearch || '0000000000021044';
-    setIdocSelectedDocNum(targetDoc);
-    setIdocAgentActiveAction('REPROCESS_WORKFLOW');
+  const handleReprocessWorkflow = async (docNum?: string, _bypassApproval?: boolean) => {
+    const targetDoc = pickIdoc(docNum);
+    if (!targetDoc) return;
     setIdocReprocessLoading(true);
     try {
-      const res = await eccService.reprocessApprovedIdoc(targetDoc, {
-        bypassApproval: bypassApproval ?? true,
-        autoFixPreReqs: idocAutoFixPrereqs,
-        approverEmail: 'controller.edi@enterprise.sap',
-        approvalToken: bypassApproval ? 'APPROVED_BYPASS_TOKEN' : 'HITL_TOKEN_DUAL_AUTH_2026'
-      });
-      setIdocAgentResult(res);
+      await runIdocAction('REPROCESS_WORKFLOW', targetDoc);
     } finally {
       setIdocReprocessLoading(false);
     }
@@ -720,7 +733,9 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
               </span>
             </div>
             <p className="text-xs text-emerald-200/80 font-mono mt-0.5">
-              Host: {sys.host}:{sys.port} | Inst {sys.instanceNo || '85'} | Client: {sys.client} | SID: {sys.systemId} | User: AI_AGENT_RW
+              {liveSys
+                ? <>Host: {liveSys.host}:{liveSys.port} | Inst {liveSys.instanceNo} | Client: {liveSys.client} | SID: {liveSys.isLive ? liveSys.systemId : 'not reported'}{liveSys.release ? ` | ${liveSys.release} / ${liveSys.database}` : ''} | User: {liveSys.user}</>
+                : <>Reading the live ECC system identity...</>}
             </p>
           </div>
         </div>
@@ -5629,7 +5644,7 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
                     type="text"
                     value={idocSearch}
                     onChange={(e) => setIdocSearch(e.target.value)}
-                    placeholder="Search by IDoc Number (e.g. 0000000000021044, 1012, 10045211)..."
+                    placeholder="Search by IDoc number..."
                     className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md font-mono"
                   />
                 </div>
@@ -5639,11 +5654,9 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
                   className="px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md font-mono font-medium"
                 >
                   <option value="ALL">All Message Types</option>
-                  <option value="INTERNAL_ORDER">INTERNAL_ORDER (Costing)</option>
-                  <option value="ORDERS">ORDERS (Sales Orders)</option>
-                  <option value="DESADV">DESADV (Deliveries)</option>
-                  <option value="INVOIC">INVOIC (Invoices)</option>
-                  <option value="MATMAS">MATMAS (Material Master)</option>
+                  {[...new Set<string>((idocWorkflowResult?.idocs || []).map((i: any) => String(i.messageType || '')).filter(Boolean))].sort().map(t => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
                 </select>
                 <button
                   onClick={handleFindFailedIdocs}
@@ -5664,12 +5677,17 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
               </div>
 
               {/* Live Data Trace */}
+              {idocActionError && (
+                <div className="text-[11px] text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-2.5 py-1.5 rounded">
+                  {idocActionError}
+                </div>
+              )}
               {idocAgentResult?.liveDataTrace && (
                 <div className="flex flex-wrap items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-white/60 dark:bg-slate-900/60 px-2.5 py-1 rounded border border-slate-200/60 dark:border-slate-800">
                   <div className="flex items-center gap-3">
                     <span>Tables: <strong className="text-slate-700 dark:text-slate-300">{idocAgentResult.liveDataTrace.tablesQueried.join(', ')}</strong></span>
                     <span>Evaluated: <strong className="text-slate-700 dark:text-slate-300">{idocAgentResult.liveDataTrace.recordsEvaluated} IDocs</strong></span>
-                    <span>System: <strong className="text-slate-700 dark:text-slate-300">{idocAgentResult.liveDataTrace.sapSystem}</strong></span>
+                    <span>System: <strong className="text-slate-700 dark:text-slate-300">SAP ECC client {idocAgentResult.liveDataTrace.client}</strong></span>
                   </div>
                   <span>Latency: <strong className="text-emerald-600 dark:text-emerald-400">{idocAgentResult.liveDataTrace.executionDurationMs} ms</strong></span>
                 </div>
@@ -5703,7 +5721,7 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                        {idocAgentResult.filteredIdocs.map((idoc) => {
+                        {idocAgentResult.filteredIdocs.slice(0, idocRowsShown).map((idoc) => {
                           const isSelected = (idoc.id.replace(/^0+/, '') === idocSelectedDocNum.replace(/^0+/, '')) || idoc.id === idocSelectedDocNum;
                           return (
                             <tr
@@ -5765,6 +5783,14 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
                       </tbody>
                     </table>
                   </div>
+                  {idocAgentResult.filteredIdocs.length > idocRowsShown && (
+                    <button
+                      onClick={() => setIdocRowsShown(n => n + 100)}
+                      className="mt-2 px-3 py-1 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100"
+                    >
+                      Show 100 more ({idocRowsShown} of {idocAgentResult.filteredIdocs.length} shown)
+                    </button>
+                  )}
                 </div>
 
                 {/* 6-Step Reprocess Workflow Card */}
@@ -5985,7 +6011,7 @@ export const EccAutonomousCopilotCard: React.FC<EccCardProps> = ({ data }) => {
                       </div>
                       <div className="p-2 bg-white dark:bg-slate-900 rounded border border-teal-200 dark:border-teal-900">
                         <span className="text-[10px] text-slate-500 block">Company Code / Org</span>
-                        <strong className="text-slate-800 dark:text-slate-200">{idocAgentResult.businessRelation.companyCode} / {idocAgentResult.businessRelation.salesOrg || idocAgentResult.businessRelation.plant || '1000'}</strong>
+                        <strong className="text-slate-800 dark:text-slate-200">{[idocAgentResult.businessRelation.companyCode, idocAgentResult.businessRelation.salesOrg || idocAgentResult.businessRelation.plant].filter(Boolean).join(' / ') || 'Not determined'}</strong>
                       </div>
                       <div className="p-2 bg-white dark:bg-slate-900 rounded border border-teal-200 dark:border-teal-900">
                         <span className="text-[10px] text-slate-500 block">Doc Status</span>

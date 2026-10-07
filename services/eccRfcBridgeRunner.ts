@@ -36,7 +36,8 @@ export function runSapEccRfcBridge(payload: Record<string, unknown>, attempts = 
       input: JSON.stringify(payload),
       encoding: 'utf8',
       env: process.env,
-      timeout: 60_000,
+      timeout: 180_000,
+      maxBuffer: 256 * 1024 * 1024,
       windowsHide: true
     });
 

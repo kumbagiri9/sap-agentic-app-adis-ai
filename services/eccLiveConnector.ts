@@ -182,6 +182,25 @@ export const eccLiveTableReader: LiveSapTableReader = request => {
   }
 };
 
+let systemInfoCache: { at: number; info: Record<string, string> } | null = null;
+/** Live ECC identity from the public RFC_SYSTEM_INFO endpoint (/sap/public/info); needs no logon. */
+export async function eccLiveSystemInfo(): Promise<Record<string, string> | null> {
+  if (systemInfoCache && Date.now() - systemInfoCache.at < 600_000) return systemInfoCache.info;
+  const base = (process.env.SAP_ECC_URL || `http://${process.env.SAP_ECC_HOST}:${process.env.SAP_ECC_PORT}`).replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${base}/sap/public/info`, { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return null;
+    const xml = await res.text();
+    const info: Record<string, string> = {};
+    for (const m of xml.matchAll(/<(RFC[A-Z0-9_]+)>([^<]*)<\/\1>/g)) info[m[1]] = m[2].trim();
+    if (!info.RFCSYSID) return null;
+    systemInfoCache = { at: Date.now(), info };
+    return info;
+  } catch {
+    return null;
+  }
+}
+
 let lastAdminTest = 0;
 /** One controlled logon + T000 read for administrators; rate-limited so it cannot lock the user. */
 export function testEccLogon(): { ok: boolean; message: string; connector: string; rows?: Record<string, unknown>[] } {
