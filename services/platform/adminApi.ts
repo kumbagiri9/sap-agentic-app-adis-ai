@@ -11,6 +11,7 @@ import { testSapConnection } from './systemsApi';
 import { runWithSapSystem } from './sapContext';
 import { isProductionProfile } from './sapSystems';
 import { listMcpServers, getMcpServer, getMcpStatus, saveMcpServer, deleteMcpServer, checkMcpServer, callMcpTool, mcpSecretSet } from './mcpServers';
+import { listPluginDefs, getPluginDef, pluginView, savePlugin, testPlugin, testAllPlugins } from './pluginHub';
 
 // Launching local processes is powerful; production deployments must opt in explicitly.
 const stdioAllowed = () => process.env.MCP_ALLOW_STDIO ? /^(1|true|yes)$/i.test(process.env.MCP_ALLOW_STDIO) : !isProductionProfile();
@@ -254,6 +255,32 @@ export function registerAdminRoutes(app: Express) {
       const result = await callMcpTool(s.id, tool, req.body?.args || {});
       res.json({ ok: true, ms: Date.now() - started, result });
     } catch (e: any) { res.json({ ok: false, ms: Date.now() - started, result: { error: e.message } }); }
+  });
+
+  app.get('/api/admin/plugins', requireAdmin, (_req, res) => {
+    res.json({ plugins: listPluginDefs().map(pluginView) });
+  });
+
+  app.post('/api/admin/plugins/test-all', requireAdmin, async (_req, res) => {
+    await testAllPlugins();
+    res.json({ plugins: listPluginDefs().map(pluginView) });
+  });
+
+  app.post('/api/admin/plugins/:id', requireAdmin, json, async (req, res) => {
+    const def = getPluginDef(req.params.id);
+    if (!def) return res.status(404).json({ error: 'Unknown plugin.' });
+    try {
+      savePlugin(def.id, req.body || {});
+      await testPlugin(def.id);
+      res.json({ ok: true, plugin: pluginView(def) });
+    } catch (e: any) { res.status(400).json({ error: e.message }); }
+  });
+
+  app.post('/api/admin/plugins/:id/test', requireAdmin, async (req, res) => {
+    const def = getPluginDef(req.params.id);
+    if (!def) return res.status(404).json({ error: 'Unknown plugin.' });
+    await testPlugin(def.id);
+    res.json({ plugin: pluginView(def) });
   });
 }
 

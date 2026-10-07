@@ -395,7 +395,10 @@ export const EnterpriseInsightCard: React.FC<{ data: EnterpriseInsight }> = ({ d
 };
 
 export const ConnectorStatusCard: React.FC<{ data: ConnectorStatus[] }> = ({ data }) => {
-  const safeData = Array.isArray(data) ? data : [];
+  const safeData: any[] = Array.isArray(data) ? data : [];
+  const configure = (tab = 'plugins', focus?: string) => window.dispatchEvent(new CustomEvent('open-system-admin', { detail: { tab, focus } }));
+  const issues = safeData.filter(c => c.status === 'Error').length;
+  const pill = (s: string) => s === 'Connected' ? 'bg-green-50 text-green-700 border-green-200' : s === 'Error' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-slate-100 text-slate-600 border-slate-200';
   return (
     <div className="bg-white border border-slate-200 rounded-2xl shadow-xl mb-6 overflow-hidden w-full animate-in fade-in slide-in-from-bottom-5">
       <div className="p-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
@@ -405,31 +408,32 @@ export const ConnectorStatusCard: React.FC<{ data: ConnectorStatus[] }> = ({ dat
           </div>
           <span className="font-black text-[10px] uppercase tracking-widest text-slate-800">Plugin Connectivity Hub</span>
         </div>
-        <div className="flex items-center space-x-1.5 px-2 py-1 bg-green-50 rounded-lg border border-green-100">
-          <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse"></div>
-          <span className="text-[8px] font-black text-green-700 uppercase">All Systems Nominal</span>
+        <div className="flex items-center gap-2">
+          <div className={`flex items-center space-x-1.5 px-2 py-1 rounded-lg border ${issues ? 'bg-amber-50 border-amber-200' : 'bg-green-50 border-green-100'}`}>
+            <div className={`w-1.5 h-1.5 rounded-full ${issues ? 'bg-amber-500' : 'bg-green-500 animate-pulse'}`}></div>
+            <span className={`text-[8px] font-black uppercase ${issues ? 'text-amber-700' : 'text-green-700'}`}>{issues ? `${issues} failing live check${issues > 1 ? 's' : ''}` : 'No failing live checks'}</span>
+          </div>
+          <button type="button" onClick={() => configure()} className="text-[9px] font-black uppercase tracking-wider border border-slate-300 rounded-lg px-2 py-1 hover:bg-slate-100">Configure</button>
         </div>
       </div>
       
       <div className="divide-y divide-slate-100">
         {safeData.map((conn, i) => (
-          <div key={i} className="p-4 flex items-center justify-between group hover:bg-slate-50/50 transition-colors">
-            <div className="flex items-center space-x-4">
-              <div className={`w-2 h-10 rounded-full ${conn.status === 'Connected' ? 'bg-green-500' : 'bg-red-500'} opacity-20 group-hover:opacity-100 transition-opacity`}></div>
-              <div>
-                <div className="text-[11px] font-black text-slate-800 uppercase tracking-tight">{conn.platform}</div>
-                <div className="text-[9px] text-slate-400 font-bold mt-0.5">{conn.message}</div>
+          <div key={i} onClick={() => configure(conn.target || 'plugins', conn.id)} title="Click to configure" className="p-4 flex items-center justify-between group hover:bg-slate-50/50 transition-colors cursor-pointer">
+            <div className="flex items-center space-x-4 min-w-0">
+              <div className={`w-2 h-10 rounded-full shrink-0 ${conn.status === 'Connected' ? 'bg-green-500' : conn.status === 'Error' ? 'bg-red-500' : 'bg-slate-300'} opacity-20 group-hover:opacity-100 transition-opacity`}></div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-black text-slate-800 uppercase tracking-tight">{conn.platform}{conn.category && <span className="ml-2 text-[8px] text-slate-400">{conn.category}</span>}</div>
+                <div className="text-[9px] text-slate-400 font-bold mt-0.5 break-words">{conn.message}</div>
               </div>
             </div>
             
-            <div className="flex items-center space-x-6">
+            <div className="flex items-center space-x-6 shrink-0">
               <div className="hidden md:block text-right">
-                <div className="text-[8px] font-black text-slate-400 uppercase tracking-widest mb-0.5">Last Synced</div>
-                <div className="text-[10px] font-bold text-slate-600">{conn.lastSync || 'N/A'}</div>
+                <div className="text-[8px] font-black text-slate-400 uppercase tracking-widest mb-0.5">Last Checked</div>
+                <div className="text-[10px] font-bold text-slate-600">{conn.lastSync ? new Date(conn.lastSync).toLocaleTimeString() : 'N/A'}</div>
               </div>
-              <div className={`px-3 py-1.5 rounded-xl text-[9px] font-black border uppercase ${
-                conn.status === 'Connected' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-red-50 text-red-700 border-red-200'
-              }`}>
+              <div className={`px-3 py-1.5 rounded-xl text-[9px] font-black border uppercase ${pill(conn.status)}`}>
                 {conn.status}
               </div>
             </div>

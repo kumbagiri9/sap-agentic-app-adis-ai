@@ -2192,10 +2192,8 @@ const App: React.FC = () => {
                   </div>
                 </button>
                 <button 
-                  onClick={() => {
-                    setInput("Check platform connectivity status for Salesforce, Snowflake, and Databricks.");
-                    handleSubmit(undefined, "Check platform connectivity status for Salesforce, Snowflake, and Databricks.");
-                  }}
+                  onClick={() => window.dispatchEvent(new CustomEvent('open-system-admin', { detail: { tab: 'plugins' } }))}
+                  title="Configure and live-test external data platforms (administrators)"
                   className="flex items-center space-x-3 p-3 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-all text-left shadow-sm group"
                 >
                   <div className="w-8 h-8 bg-blue-50 text-blue-600 rounded-lg flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors">
@@ -2203,7 +2201,7 @@ const App: React.FC = () => {
                   </div>
                   <div className="flex flex-col">
                     <span className="text-[11px] font-black text-slate-800 uppercase tracking-tight">PLUGIN HUB</span>
-                    <span className="text-[9px] text-slate-400 font-bold">Monitor Multi-Source Links</span>
+                    <span className="text-[9px] text-slate-400 font-bold">Configure & Live-Test Plugins</span>
                   </div>
                 </button>
                 <button 

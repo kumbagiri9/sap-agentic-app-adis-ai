@@ -2,12 +2,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, Card, Check, Input, Select, Btn, ResultLine, secretPlaceholder, type Result } from './adminUi';
 import { McpServersPanel } from './McpServersPanel';
+import { PluginHubPanel } from './PluginHubPanel';
 
-export type AdminTab = 'ldap' | 'sap' | 'ecc' | 'mcp' | 'local' | 'external' | 'ai';
+export type AdminTab = 'ldap' | 'sap' | 'ecc' | 'mcp' | 'plugins' | 'local' | 'ai';
 type Tab = AdminTab;
 const TABS: { id: Tab; label: string }[] = [
   { id: 'ldap', label: 'LDAP + Bootstrap' }, { id: 'sap', label: 'SAP Connection' }, { id: 'ecc', label: 'ECC' }, { id: 'mcp', label: 'MCP Servers' },
-  { id: 'local', label: 'Local' }, { id: 'external', label: 'External Systems' }, { id: 'ai', label: 'AI Model' }
+  { id: 'plugins', label: 'Plugin Hub' }, { id: 'local', label: 'Local' }, { id: 'ai', label: 'AI Model' }
 ];
 
 type SystemForm = {
@@ -279,23 +280,7 @@ const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void;
             </Card>
           )}
 
-          {settings && tab === 'external' && (
-            <div className="grid md:grid-cols-2 gap-4">
-              {Object.entries(data?.externalCatalog || {}).map(([id, c]: [string, any]) => {
-                const v = settings.external[id] || { enabled: false, url: '', account: '', clientId: '' };
-                const set = (k: string, val: any) => upd(`external.${id}`, { ...v, [k]: val });
-                return (
-                  <Card key={id} title={c.label}>
-                    <Check label={`Use ${c.label}${c.configuredFromEnv ? ' (also set in deployment env)' : ''}`} checked={!!v.enabled} onChange={x => set('enabled', x)} />
-                    {c.fields.includes('url') && <Input value={v.url} onChange={x => set('url', x)} placeholder="URL / bucket / workspace" />}
-                    {c.fields.includes('account') && <Input value={v.account} onChange={x => set('account', x)} placeholder="Account / project" />}
-                    {c.fields.includes('clientId') && <Input value={v.clientId} onChange={x => set('clientId', x)} placeholder="Client / access key ID" />}
-                    {c.fields.includes('secret') && <Input value={secrets.external?.[id] || ''} onChange={x => setSecrets({ ...secrets, external: { ...secrets.external, [id]: x } })} type="password" placeholder={secretPlaceholder(!!data?.secrets?.external?.[id], 'Secret / token')} />}
-                  </Card>
-                );
-              })}
-            </div>
-          )}
+          {settings && tab === 'plugins' && <PluginHubPanel focus={focus} />}
 
           {settings && tab === 'ai' && (
             <Card title="AI model">
@@ -321,7 +306,7 @@ const SystemAdministrationWindow: React.FC<{ open: boolean; onClose: () => void;
             <button type="button" className="text-[11px] text-slate-500 underline" onClick={() => run('logout', async () => { await api('/api/admin/logout', { method: 'POST' }); await load(); })}>Sign out</button>
             <div className="flex gap-2">
               <Btn onClick={onClose}>Cancel</Btn>
-              {tab !== 'sap' && tab !== 'mcp' && <Btn primary disabled={busy === 'save'} onClick={saveSettings}>Save Settings</Btn>}
+              {tab !== 'sap' && tab !== 'mcp' && tab !== 'plugins' && <Btn primary disabled={busy === 'save'} onClick={saveSettings}>Save Settings</Btn>}
             </div>
           </div>
           <ResultLine r={results.save || null} />

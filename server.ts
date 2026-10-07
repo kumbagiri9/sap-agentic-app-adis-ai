@@ -43,6 +43,7 @@ async function startServer() {
 
   sapEccTableGateway.setLiveTableReader(nativeEccRfcTableReader);
   applySettingsToEnv();
+  (await import("./services/platform/pluginHub")).applyPluginsToEnv();
   const sapSystems = loadSapSystems();
   console.log(`[SAP SYSTEMS] ${sapSystems.map(s => `${s.id} (${s.type}, ${s.connectivity})`).join(', ') || 'none configured'}; default ${defaultSapSystemId() || '-'}`);
   import("./services/platform/mcpServers").then(async m => {
