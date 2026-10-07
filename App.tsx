@@ -201,7 +201,7 @@ import { SapSystemSelector } from './components/SapSystemSelector';
 import { SystemAdministrationModal, type AdminTab } from './components/SystemAdministrationModal';
 import { SapMindsLogo } from './components/SapMindsLogo';
 import { getSelectedSapSystemId, loadSapSystems } from './services/platform/sapSystemClient';
-import { activeSapSystem, sapFioriBase, sapWebguiBase } from './services/platform/sapSystems';
+import { activeSapSystem, sapFioriBase, sapWebguiBase, sapHostLabel, listSapSystems } from './services/platform/sapSystems';
 import { ProcessMiningCard } from './components/ProcessMiningCard';
 import { FicoAutonomousCopilotCard } from './components/FicoAutonomousCopilotCard';
 import { AbapAutonomousCopilotCard } from './components/AbapAutonomousCopilotCard';
@@ -2382,6 +2382,54 @@ const App: React.FC = () => {
                 </div>
               </div>
             )}
+
+            {/* SAP ECC */}
+            {(() => {
+              const ecc = listSapSystems().find(s => s.type === 'ECC');
+              if (!ecc) return null;
+              const host = sapHostLabel(ecc);
+              const webgui = sapWebguiBase(ecc);
+              const prompt = `Query live SAP ECC system status on ${host} (Client ${ecc.client}), verify the connection, and show work processes and executable transactions.`;
+              return (
+                <div className="space-y-3">
+                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">SAP ECC</label>
+                  <div className="grid grid-cols-1 gap-2">
+                    <button
+                      id="btn-quick-ecc-agent"
+                      onClick={() => { setInput(prompt); handleSubmit(undefined, prompt); }}
+                      className={`flex items-center space-x-3 p-3 bg-emerald-950/70 border border-emerald-800/80 rounded-xl hover:bg-emerald-900/80 transition-all text-left shadow-md group cursor-pointer text-slate-100 transition-opacity ${eccConnStatus === 'Inactive' ? 'opacity-50' : ''}`}
+                      title={eccStatusMsg}
+                    >
+                      <div className="w-8 h-8 bg-emerald-900 text-emerald-300 rounded-lg flex items-center justify-center group-hover:bg-emerald-500 group-hover:text-white transition-colors shrink-0">
+                        <i className="fas fa-server text-xs"></i>
+                      </div>
+                      <div className="flex flex-col min-w-0 flex-1">
+                        <span className="text-[11px] font-black uppercase tracking-tight truncate text-emerald-300">SAP ECC AI Agent ({ecc.id}:{ecc.client})</span>
+                        <span className="text-[9px] text-emerald-400/80 font-bold truncate">{host} Live ECC</span>
+                      </div>
+                      <div className={`flex items-center space-x-1.5 px-2 py-0.5 rounded-full border shrink-0 ${eccConnStatus === 'Connected' ? 'bg-green-950/60 border-green-800/60' : eccConnStatus === 'Unreachable' ? 'bg-rose-950/60 border-rose-800/60' : eccConnStatus === 'Checking' ? 'bg-amber-950/60 border-amber-800/60' : 'bg-slate-800/60 border-slate-700/60'}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${eccConnStatus === 'Connected' ? 'bg-green-500 animate-pulse' : eccConnStatus === 'Unreachable' ? 'bg-rose-500' : eccConnStatus === 'Checking' ? 'bg-amber-400 animate-pulse' : 'bg-slate-500'}`}></span>
+                        <span className={`text-[8px] font-black uppercase tracking-wider ${eccConnStatus === 'Connected' ? 'text-green-400' : eccConnStatus === 'Unreachable' ? 'text-rose-400' : eccConnStatus === 'Checking' ? 'text-amber-400' : 'text-slate-400'}`}>
+                          {eccConnStatus === 'Connected' ? 'Connected' : eccConnStatus === 'Unreachable' ? 'Unreachable' : eccConnStatus === 'Checking' ? 'Checking...' : 'Inactive'}
+                        </span>
+                      </div>
+                    </button>
+                    {webgui && (
+                      <a
+                        id="btn-ecc-launch-webgui"
+                        href={`${webgui}${webgui.includes('?') ? '&' : '?'}sap-client=${ecc.client}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-center space-x-2 p-2 bg-emerald-950/90 border border-emerald-700/80 hover:bg-emerald-800 hover:text-white text-[9px] font-black uppercase tracking-wider rounded-xl transition-all text-center cursor-pointer text-emerald-300 shadow-md group"
+                      >
+                        <i className="fas fa-terminal text-emerald-400 group-hover:text-white text-[10px]"></i>
+                        <span>ECC LAUNCH WebGUI</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
           <div className="p-5 border-t bg-slate-50 shrink-0">
              <div className="flex items-center justify-between text-[10px] font-black text-slate-400 uppercase mb-1">
