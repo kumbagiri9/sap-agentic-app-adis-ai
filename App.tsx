@@ -2384,18 +2384,6 @@ const App: React.FC = () => {
                 </div>
               </div>
             )}
-
-            <div className="space-y-3">
-               <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Security Policy</label>
-               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100 text-[10px] text-slate-500 font-medium leading-relaxed">
-                  Access restricted to: 
-                  <ul className="mt-2 space-y-1">
-                    {(RBAC_PROFILES[currentUserRole]?.types || []).map(t => (
-                      <li key={t} className="flex items-center text-blue-600 font-black"><i className="fas fa-check-circle mr-2 text-[8px]"></i>{t} Knowledge</li>
-                    ))}
-                  </ul>
-               </div>
-            </div>
           </div>
           <div className="p-5 border-t bg-slate-50 shrink-0">
              <div className="flex items-center justify-between text-[10px] font-black text-slate-400 uppercase mb-1">
