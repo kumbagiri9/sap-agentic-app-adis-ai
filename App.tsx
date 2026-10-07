@@ -2682,28 +2682,6 @@ const App: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center space-x-2 md:space-x-4">
-            <div className="hidden xl:flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[8px] font-black uppercase tracking-[0.18em] text-slate-600">
-              <span className="inline-block h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              <span>Guardrails Active</span>
-              <span className="text-slate-400">•</span>
-              <span>{sapOperatingMode === 'LIVE' ? 'Approval-Gated' : 'Approval-Gated'}</span>
-            </div>
-            <div className="hidden 2xl:flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[8px] font-black uppercase tracking-[0.18em] text-amber-700">
-              <span className="inline-block h-2 w-2 rounded-full bg-amber-500 animate-pulse"></span>
-              <span>Audit Trail</span>
-              <span className="text-amber-500">•</span>
-              <span>Live Source Verified</span>
-            </div>
-            <div className="hidden xl:flex items-center gap-2 rounded-2xl border border-violet-200 bg-violet-50 px-2.5 py-1.5 shadow-sm">
-              <div className="flex items-center gap-1.5">
-                <span className="inline-block h-2 w-2 rounded-full bg-violet-500 animate-pulse"></span>
-                <span className="text-[8px] font-black uppercase tracking-[0.18em] text-violet-700">Executive Control</span>
-              </div>
-              <div className="flex items-center gap-1.5 text-[8px] font-black uppercase tracking-[0.18em]">
-                <span className="text-slate-500">Trust</span>
-                <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-white">98%</span>
-              </div>
-            </div>
             <button
               type="button"
               id="system-admin-btn"
