@@ -4,13 +4,14 @@
 import fs from 'fs';
 import path from 'path';
 import { listSapSystems, setSapRegistry, defaultSapSystemId, type SapSystem } from './sapSystems';
+import { getSecret } from './secretStore';
 
 const CONFIG_PATH = () => path.resolve(process.cwd(), process.env.SAP_SYSTEMS_CONFIG || 'config/systems.json');
 
 export interface SystemsFile { defaultSystem?: string; systems: Partial<SapSystem>[] }
 
 const resolveRefs = (v: unknown): unknown => {
-  if (typeof v === 'string') return v.replace(/\$\{([A-Z0-9_]+)\}/g, (_, k) => process.env[k] ?? '');
+  if (typeof v === 'string') return v.replace(/\$\{SECRET:([A-Za-z0-9_.-]+)\}/g, (_, k) => getSecret(k) ?? '').replace(/\$\{([A-Z0-9_]+)\}/g, (_, k) => process.env[k] ?? '');
   if (Array.isArray(v)) return v.map(resolveRefs);
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, resolveRefs(x)]));
   return v;
@@ -62,19 +63,21 @@ export function loadSapSystems(): SapSystem[] {
   for (const s of fromEnv) merged.set(s.id, s);
   for (const s of fromFile) merged.set(s.id, s);
   const systems = [...merged.values()];
-  setSapRegistry(systems, (process.env.SAP_DEFAULT_SYSTEM || file.defaultSystem || defaultSapSystemId()));
+  const preferred = [file.defaultSystem, process.env.SAP_DEFAULT_SYSTEM].map(x => String(x || '').toUpperCase()).find(x => x && merged.has(x));
+  setSapRegistry(systems, preferred || defaultSapSystemId());
   return systems;
 }
 
 const SECRET_FIELDS = ['password', 'apiKey'] as const;
+const isRef = (v: string) => /^\$\{(SECRET:[A-Za-z0-9_.-]+|[A-Z0-9_]+)\}$/.test(v);
 
-/** Adds or replaces a system in config/systems.json. Secret values must be ${ENV} references. */
+/** Adds or replaces a system in config/systems.json. Secret values must be ${ENV} or ${SECRET:name} references. */
 export function saveSystemToFile(entry: Partial<SapSystem>): void {
   for (const f of SECRET_FIELDS) {
     const v = (entry as any)[f];
-    if (v && !/^\$\{[A-Z0-9_]+\}$/.test(v)) throw new Error(`"${f}" must be an environment reference like \${SAP_${String(entry.id || 'X').toUpperCase()}_${f === 'password' ? 'PWD' : 'API_KEY'}} — secrets are not stored in the config file.`);
+    if (v && !isRef(v)) throw new Error(`"${f}" must be a reference (\${ENV_VAR} or \${SECRET:name}) — secrets are not stored in the config file.`);
   }
-  if (entry.oauth?.clientSecret && !/^\$\{[A-Z0-9_]+\}$/.test(entry.oauth.clientSecret)) throw new Error('oauth.clientSecret must be an environment reference.');
+  if (entry.oauth?.clientSecret && !isRef(entry.oauth.clientSecret)) throw new Error('oauth.clientSecret must be a reference.');
   const file = readSystemsFile();
   const id = String(entry.id || '').toUpperCase();
   if (!/^[A-Z0-9]{2,10}$/.test(id)) throw new Error('System id must be 2-10 letters/digits (e.g. S4P, ECCPRD).');
@@ -83,6 +86,13 @@ export function saveSystemToFile(entry: Partial<SapSystem>): void {
   const p = CONFIG_PATH();
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, JSON.stringify({ defaultSystem: file.defaultSystem, systems }, null, 2), 'utf-8');
+  loadSapSystems();
+}
+
+export function setDefaultSystemInFile(id: string): void {
+  const file = readSystemsFile();
+  fs.mkdirSync(path.dirname(CONFIG_PATH()), { recursive: true });
+  fs.writeFileSync(CONFIG_PATH(), JSON.stringify({ defaultSystem: id.toUpperCase(), systems: file.systems }, null, 2), 'utf-8');
   loadSapSystems();
 }
 

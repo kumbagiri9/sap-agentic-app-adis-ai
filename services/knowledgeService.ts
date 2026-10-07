@@ -25,7 +25,7 @@ class KnowledgeService {
     // In a real environment, this would read from fs. Here we simulate the loading of local.yaml
     this.localConfig = {
       enabled: true,
-      paths: ["C:/sap"],
+      paths: [(typeof process !== 'undefined' && process.env?.LOCAL_KNOWLEDGE_PATH) || "C:/sap"],
       recursive: true,
       supported_file_types: [".pdf", ".docx", ".xlsx", ".csv", ".txt", ".md", ".json", ".xml", ".html", ".pptx"]
     };

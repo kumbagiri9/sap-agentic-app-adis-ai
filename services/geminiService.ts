@@ -1,4 +1,5 @@
 import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
+import { geminiClient, preferredModel, usesExternalLlm, generateWithExternalLlm, testLlm } from './platform/llmProvider';
 
 import { GoogleGenAI, Type, FunctionDeclaration, GenerateContentResponse, Content } from "@google/genai";
 import { sapApi, RBAC_PROFILES, sapPlugin } from "./sapService";
@@ -62,14 +63,17 @@ const ai = new GoogleGenAI({
 
 // Keep track of rate-limited models with their expiration timestamps
 const rateLimitCache = new Map<string, number>();
+export const testConfiguredLlm = () => testLlm(ai);
 const BYPASS_COOLDOWN_DURATION = 12 * 60 * 60 * 1000; // 12 hours for persistent/daily quota exhaustion
 const RATE_LIMIT_DURATION = 30 * 1000; // 30 seconds for per-minute API rate limits
 const TRANSIENT_503_COOLDOWN = 10 * 1000; // 10 seconds for 503 high-demand spikes
 
 // Robust fallback helper for Gemini content generation to gracefully handle 429/503 errors and strip unsupported configurations
 async function generateContentWithFallback(params: any): Promise<GenerateContentResponse> {
+  if (usesExternalLlm()) return generateWithExternalLlm(params);
   const originalModel = params.model || "gemini-3.1-flash-lite";
   const modelsToTry = [
+    ...(preferredModel() ? [preferredModel()] : []),
     originalModel,
     "gemini-3.1-flash-lite",
     "gemini-2.5-flash-lite",
@@ -107,7 +111,7 @@ async function generateContentWithFallback(params: any): Promise<GenerateContent
         }
 
         console.log(`[GEMINI SDK LOG] Attempting content generation with model: ${model} (Attempt ${attempt + 1}/${maxRetries + 1})`);
-        const res = await ai.models.generateContent(callParams);
+        const res = await geminiClient(ai).models.generateContent(callParams);
         // Clear any previous cooldown for this model upon success
         if (rateLimitCache.has(model)) {
           rateLimitCache.delete(model);

@@ -35,3 +35,9 @@ tmp_*
 *.njsproj
 *.sln
 *.sw?
+
+# Runtime configuration written by the System Administration console
+config/secrets.enc.json
+config/.app-secret.key
+config/app-settings.json
+config/systems.json

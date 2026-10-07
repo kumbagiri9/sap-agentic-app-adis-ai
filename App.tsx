@@ -196,7 +196,8 @@ import {
 } from './components/DataCards';
 import { S4MigrationDashboardCard } from './components/S4MigrationCards';
 import { SapSystemSelector } from './components/SapSystemSelector';
-import { getSelectedSapSystemId } from './services/platform/sapSystemClient';
+import { SystemAdministrationModal } from './components/SystemAdministrationModal';
+import { getSelectedSapSystemId, loadSapSystems } from './services/platform/sapSystemClient';
 import { activeSapSystem, sapFioriBase, sapWebguiBase } from './services/platform/sapSystems';
 import { ProcessMiningCard } from './components/ProcessMiningCard';
 import { FicoAutonomousCopilotCard } from './components/FicoAutonomousCopilotCard';
@@ -806,6 +807,7 @@ const App: React.FC = () => {
   const [eccConnStatus, setEccConnStatus] = useState<'Checking' | 'Connected' | 'Unreachable' | 'Inactive'>('Checking');
   const [eccStatusMsg, setEccStatusMsg] = useState('Verifying ECC route via proxy...');
   const [sapSystemId, setSapSystemId] = useState(() => getSelectedSapSystemId());
+  const [adminOpen, setAdminOpen] = useState(false);
   useEffect(() => {
     const onChange = () => setSapSystemId(getSelectedSapSystemId());
     window.addEventListener('sap-system-changed', onChange);
@@ -2702,6 +2704,16 @@ const App: React.FC = () => {
                 <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-white">98%</span>
               </div>
             </div>
+            <button
+              type="button"
+              id="system-admin-btn"
+              onClick={() => setAdminOpen(true)}
+              title="System Administration: SAP connections, ECC, LDAP/SSO, AI model and security settings"
+              className="bg-slate-100 border border-slate-200 rounded-xl px-2.5 py-1.5 text-slate-600 hover:text-[#002f5a] hover:bg-slate-200/60 text-[10px] font-black uppercase tracking-tight flex items-center gap-1.5"
+            >
+              <i className="fas fa-gear"></i><span className="hidden md:inline">Settings</span>
+            </button>
+            <SystemAdministrationModal open={adminOpen} onClose={() => { setAdminOpen(false); loadSapSystems().then(() => window.dispatchEvent(new Event('sap-systems-loaded'))).catch(() => {}); }} />
             <SapSystemSelector />
             {/* SAP Environment Selector (ECC | BOTH | S/4HANA) */}
             <div className="bg-slate-100 p-0.5 md:p-1 rounded-xl flex items-center border border-slate-200 shadow-inner" id="sap-environment-selector">

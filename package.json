@@ -16,6 +16,7 @@
     "http-proxy-middleware": "^4.0.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.8",
+    "ldapts": "^7.4.0",
     "lucide-react": "^1.16.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",

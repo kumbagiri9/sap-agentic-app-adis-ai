@@ -2,7 +2,6 @@ import express from "express";
 import http from "http";
 import path from "path";
 import fs from "fs";
-import { createServer as createViteServer } from "vite";
 import { createProxyMiddleware } from "http-proxy-middleware";
 import { idocService } from "./services/idocService";
 import { eccService } from "./services/eccService";
@@ -12,7 +11,9 @@ import { loadSapSystems } from "./services/platform/sapSystemsConfig";
 import { sapSystemMiddleware } from "./services/platform/sapContext";
 import { sapGatewayHandler } from "./services/platform/sapGateway";
 import { registerSystemRoutes } from "./services/platform/systemsApi";
-import { activeSapSystem, sapOrigin, sapClient, sapBasicAuth, sapHostLabel, getSapSystem, defaultSapSystemId } from "./services/platform/sapSystems";
+import { registerAdminRoutes } from "./services/platform/adminApi";
+import { applySettingsToEnv } from "./services/platform/appSettings";
+import { activeSapSystem, sapOrigin, sapClient, sapBasicAuth, sapHostLabel, getSapSystem, defaultSapSystemId, isProductionProfile, listSapSystems } from "./services/platform/sapSystems";
 
 async function startServer() {
   // Try to load any local env variables from .env if running standalone/dev mode
@@ -41,6 +42,7 @@ async function startServer() {
   }
 
   sapEccTableGateway.setLiveTableReader(nativeEccRfcTableReader);
+  applySettingsToEnv();
   const sapSystems = loadSapSystems();
   console.log(`[SAP SYSTEMS] ${sapSystems.map(s => `${s.id} (${s.type}, ${s.connectivity})`).join(', ') || 'none configured'}; default ${defaultSapSystemId() || '-'}`);
 
@@ -55,8 +57,11 @@ async function startServer() {
       .catch(err => console.error('[AUDIT LOG WRITE ERROR]', err));
   };
 
-  // Bypass Node TLS unauthorized certificate rejection for S/4HANA OData connection
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  // Self-signed SAP Gateway certificates are accepted outside the production profile; in production,
+  // trust is configured via NODE_EXTRA_CA_CERTS unless SAP_TLS_INSECURE=true is set explicitly.
+  if (!isProductionProfile() || /^(1|true|yes)$/i.test(process.env.SAP_TLS_INSECURE || '')) {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  }
   const app = express();
   const httpServer = http.createServer(app);
   const PORT = Number(process.env.PORT || 3000);
@@ -69,6 +74,11 @@ async function startServer() {
   }
 
   // Set up reverse proxies for Salesforce and SAP system APIs before any body-parsing middleware
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok' }));
+  app.get('/readyz', (_req, res) => {
+    const systems = listSapSystems();
+    res.status(systems.length ? 200 : 503).json({ status: systems.length ? 'ready' : 'no SAP system configured', systems: systems.map(s => s.id) });
+  });
   app.use(sapSystemMiddleware);
   app.use('/__sapgw', express.raw({ type: () => true, limit: '50mb' }), sapGatewayHandler);
 
@@ -403,6 +413,7 @@ async function startServer() {
   });
 
   registerSystemRoutes(app);
+  registerAdminRoutes(app);
 
   app.get("/api/ecc/transactions", (req, res) => {
     const module = (req.query.module as string) || 'ALL';
@@ -619,6 +630,7 @@ async function startServer() {
 
   // Serve the frontend application
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { 
         middlewareMode: true,

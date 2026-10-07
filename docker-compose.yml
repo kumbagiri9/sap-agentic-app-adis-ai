@@ -1,0 +1,32 @@
+# On-premise / any-cloud container run. Secrets come from .env (never baked into the image).
+#   docker compose up -d                 -> app on http://localhost:8080
+#   docker compose --profile sso up -d   -> app + local Keycloak (OIDC) for single sign-on testing
+services:
+  app:
+    build: .
+    image: sap-agentic-app:latest
+    ports:
+      - "8080:8080"
+    env_file: .env
+    environment:
+      PORT: "8080"
+      APP_PROFILE: ${APP_PROFILE:-production}
+    volumes:
+      - ./config:/app/config
+      - app-logs:/app/logs
+    restart: unless-stopped
+
+  keycloak:
+    profiles: ["sso"]
+    image: quay.io/keycloak/keycloak:25.0
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set KEYCLOAK_ADMIN_PASSWORD in .env}
+    ports:
+      - "8180:8080"
+    volumes:
+      - ./deploy/keycloak:/opt/keycloak/data/import
+
+volumes:
+  app-logs:
