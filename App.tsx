@@ -2333,41 +2333,6 @@ const App: React.FC = () => {
                 <span className="w-1.5 h-1.5 bg-indigo-500 rounded-full animate-ping mr-1.5 shrink-0"></span>
                 ERP Live Core Security & Systems
               </label>
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[9px] font-black uppercase tracking-[0.18em] text-emerald-700">Live Data Trust</span>
-                  <span className={`rounded-full px-2 py-0.5 text-[8px] font-black uppercase ${activeBackendVerified ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-amber-950'}`}>
-                    {activeBackendVerified ? 'Verified' : 'Checking'}
-                  </span>
-                </div>
-                <div className="space-y-1 text-[10px] text-slate-700 font-semibold">
-                  <div>Source of truth: {liveDataTrustLabel}</div>
-                  <div>Approval policy: {sapOperatingMode === 'LIVE' ? 'Live SAP approval policy enforced' : 'Live SAP approval policy enforced'}</div>
-                  <div>Fallback policy: None — live backend only</div>
-                </div>
-              </div>
-              <div className="mt-3 rounded-2xl border border-indigo-200 bg-indigo-50/80 p-3">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[9px] font-black uppercase tracking-[0.18em] text-indigo-700">Approval Readiness</span>
-                  <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[8px] font-black uppercase text-white">Ready</span>
-                </div>
-                <div className="space-y-1 text-[10px] text-slate-700 font-semibold">
-                  <div>Policy tier: Human approval enforced for high-impact actions</div>
-                  <div>Audit trail: Active and recorded for operational events</div>
-                  <div>Change control: Guardrails remain enabled without altering workflows</div>
-                </div>
-              </div>
-              <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50/80 p-3">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[9px] font-black uppercase tracking-[0.18em] text-amber-700">Enterprise Audit</span>
-                  <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[8px] font-black uppercase text-amber-950">Signed</span>
-                </div>
-                <div className="space-y-1 text-[10px] text-slate-700 font-semibold">
-                  <div>Source verification: Live SAP connection and backend route validated</div>
-                  <div>Governance status: Approved for enterprise visibility review</div>
-                  <div>Operational note: No fallback branch introduced in data access flow</div>
-                </div>
-              </div>
               <div className="grid grid-cols-2 gap-2">
                 <button 
                   onClick={() => {
