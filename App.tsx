@@ -2386,17 +2386,6 @@ const App: React.FC = () => {
             )}
 
             <div className="space-y-3">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Authorized Modules</label>
-              <nav className="space-y-2">
-                {(RBAC_PROFILES[currentUserRole]?.modules || []).filter(m => m !== 'General').map(mod => (
-                  <div key={mod} className="flex items-center justify-between p-2 hover:bg-slate-50 rounded-lg cursor-default group">
-                    <span className="text-xs font-bold text-slate-600">{mod} Authorization</span>
-                    <span className="w-1.5 h-1.5 bg-green-500 rounded-full shadow-[0_0_8px_rgba(34,197,94,0.6)]"></span>
-                  </div>
-                ))}
-              </nav>
-            </div>
-            <div className="space-y-3">
                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Security Policy</label>
                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100 text-[10px] text-slate-500 font-medium leading-relaxed">
                   Access restricted to: 
