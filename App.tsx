@@ -2216,43 +2216,6 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            {/* IDoc Intelligence & Self-Healing */}
-            <div className="space-y-3">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">SAP IDoc Expert Agent</label>
-              <div className="grid grid-cols-1 gap-2">
-                <button 
-                  onClick={() => {
-                    setInput("Show me the real-time IDoc integration monitor and error trends.");
-                    handleSubmit(undefined, "Show me the real-time IDoc integration monitor and error trends.");
-                  }}
-                  className="flex items-center space-x-3 p-3 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-all text-left shadow-sm group"
-                >
-                  <div className="w-8 h-8 bg-emerald-50 text-emerald-600 rounded-lg flex items-center justify-center group-hover:bg-emerald-600 group-hover:text-white transition-colors">
-                    <ShieldCheck className="w-4 h-4" />
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-black text-slate-800 uppercase tracking-tight">IDOC MONITOR</span>
-                    <span className="text-[9px] text-slate-400 font-bold">Integration Health</span>
-                  </div>
-                </button>
-                <button 
-                  onClick={() => {
-                    setInput("Analyze failed ORDERS IDocs and recommend fixes.");
-                    handleSubmit(undefined, "Analyze failed ORDERS IDocs and recommend fixes.");
-                  }}
-                  className="flex items-center space-x-3 p-3 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition-all text-left shadow-sm group"
-                >
-                  <div className="w-8 h-8 bg-indigo-50 text-indigo-600 rounded-lg flex items-center justify-center group-hover:bg-indigo-600 group-hover:text-white transition-colors">
-                    <FileSearch className="w-4 h-4" />
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-black text-slate-800 uppercase tracking-tight">FAILURE FORENSICS</span>
-                    <span className="text-[9px] text-slate-400 font-bold">Root Cause Analysis</span>
-                  </div>
-                </button>
-              </div>
-            </div>
-
             {/* SAP Logistics & Procurement Experts */}
             <div className="space-y-3">
               <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">SAP TM & Ariba AI Assistants</label>
