@@ -124,6 +124,27 @@ export function eccReadAbapSource(program: string): { source: string; info: Reco
   return { source: lines.join('\n'), info };
 }
 
+function soapReadOnlyCall(what: string, functionName: string, bodyXml: string): string {
+  if (eccConnector() !== 'soap') throw new Error(`[LIVE SAP REQUIRED] Reading ${what} from ECC requires SAP_ECC_CONNECTOR=soap (${functionName} over /sap/bc/soap/rfc).`);
+  const state = eccLogonState();
+  if (state.blocked) throw new Error(`[LIVE SAP REQUIRED] ECC logon is paused after a failed logon (${state.reason}).`);
+  return soapCall(functionName, bodyXml);
+}
+
+/** Application server instances of the ECC system (TH_SERVER_LIST, as in SM51). */
+export function eccServerInstances(): string[] {
+  const xml = soapReadOnlyCall('the application server list', 'TH_SERVER_LIST', '<LIST></LIST>');
+  return items(xml, 'LIST').map(it => tag(it, 'NAME').trim()).filter(Boolean);
+}
+
+const SYSLOG_FIELDS = ['SLGTYPE', 'SLGDATTIM', 'SLGPROC', 'SLGLTRM', 'SLGUSER', 'SLGTC', 'SLGREPNA', 'SLGMAND', 'SLGMODE', 'SLGDATA', 'SLGTERMIDNEW'];
+/** Raw SM21 system log entries of one instance between two RSLGTIME stamps (YYYYMMDDHHMMSS + 2 digits), via RSLG_READ_SLG. */
+export function eccReadSystemLog(instance: string, from: string, to: string): Record<string, string>[] {
+  const xml = soapReadOnlyCall('the system log (SM21)', 'RSLG_READ_SLG',
+    `<IM_INSTANCENAME>${xmlEscape(instance)}</IM_INSTANCENAME><IM_FILTER_DATETIME_FROM>${xmlEscape(from)}</IM_FILTER_DATETIME_FROM><IM_FILTER_DATETIME_TO>${xmlEscape(to)}</IM_FILTER_DATETIME_TO><T_SYSLOG_ENTRIES></T_SYSLOG_ENTRIES>`);
+  return items(xml, 'T_SYSLOG_ENTRIES').map(it => Object.fromEntries(SYSLOG_FIELDS.map(f => [f, tag(it, f)])));
+}
+
 const fittingFieldsCache = new Map<string, string[]>();
 // RFC_READ_TABLE rows are limited to 512 characters: the table's own DD03L fields, in table order, up to that width.
 function fieldsFittingRowBuffer(table: string, client: string, transport: LiveSapTableReader): string[] {

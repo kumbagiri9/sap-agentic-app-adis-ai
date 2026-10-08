@@ -14518,6 +14518,21 @@ export async function processSapQuery(
         return { text: `The specification for ${specTarget} could not be prepared from live SAP ECC data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`, toolResults: [] };
       }
     }
+    const { isEccSystemLogQuestion, buildEccSystemLogReport } = await import('./eccSystemLogService');
+    if (isEccSystemLogQuestion(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', 'Matched an SM21 system log question for SAP ECC.');
+      onAgentUpdate?.('Agent Router', `Routed to the ${AGENTS.ECC_BASIS_AGENT.name} (live RSLG_READ_SLG, read-only).`);
+      try {
+        const llm = async (systemInstruction: string, prompt: string) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096 } });
+          return (resp.text || '').trim();
+        };
+        return await buildEccSystemLogReport(query, llm, onAgentUpdate, AGENTS.ECC_BASIS_AGENT.name);
+      } catch (e: any) {
+        const message = `The SM21 system log could not be read from live SAP ECC: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccSystemLog', agentName: AGENTS.ECC_BASIS_AGENT.name, data: { error: message } }] };
+      }
+    }
     const { isEccForecastQuestion, isEccDemandQuestion, buildEccSalesForecast, buildEccDemandForecast } = await import('./eccForecastService');
     if (isEccForecastQuestion(query)) {
       try {
