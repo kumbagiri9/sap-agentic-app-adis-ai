@@ -1,4 +1,4 @@
-import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem } from './platform/sapSystems';
+import { sapOrigin, sapClient, sapUser, sapPassword, sapHostLabel, sapLinkOrigin, activeSapSystem, activeEccSystem, listSapSystems } from './platform/sapSystems';
 import { geminiClient, preferredModel, usesExternalLlm, generateWithExternalLlm, testLlm } from './platform/llmProvider';
 
 import { GoogleGenAI, Type, FunctionDeclaration, GenerateContentResponse, Content } from "@google/genai";
@@ -336,7 +336,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'updateIdocStatus',
-    description: 'IDOC STATUS UPDATE/MANUALLY OVERRIDE (S8H 2025): Directly modify or transition the status code of an IDoc (e.g., from 51 to 64) for custom testing or administrative purposes.',
+    description: 'IDOC STATUS UPDATE/MANUALLY OVERRIDE: Directly modify or transition the status code of an IDoc (e.g., from 51 to 64) for custom testing or administrative purposes.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -558,7 +558,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'queryLiveS8HOData',
-    description: 'LIVE SAP S8H QUERY: Query real-time OData services directly from the connected S8H SAP S/4HANA 2025 system. Perfect for fetching materials, business partners, service catalogs, sales orders, etc.',
+    description: 'LIVE SAP S/4HANA QUERY: Query real-time OData services directly from the connected SAP S/4HANA system. Perfect for fetching materials, business partners, service catalogs, sales orders, etc.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -1331,7 +1331,7 @@ const sapTools: FunctionDeclaration[] = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        userId: { type: Type.STRING, description: 'Target user ID (e.g. JOHNDOE, ELEANOR_VANCE, STUDENT069)' },
+        userId: { type: Type.STRING, description: 'Target user ID (e.g. JOHNDOE, ELEANOR_VANCE)' },
         targetAccess: { type: Type.STRING, description: 'Target capability or authorization to trace (e.g. "Change Vendor Bank Details", "Execute Payment Run")' }
       },
       required: ['userId']
@@ -3160,7 +3160,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'getMultiAgentArchitecture',
-    description: 'MULTI-AGENT SAP ABAP ARCHITECTURE ORCHESTRATOR: Coordinates 10 specialized AI agents working together on live S/4HANA (Client 100): 1. ABAP Orchestrator Agent, 2. Code Analysis Agent, 3. Debugging Agent, 4. Performance Agent, 5. Code Generation Agent, 6. Test Agent, 7. S/4 Migration Agent, 8. Security Agent, 9. Transport Agent, 10. Documentation Agent. Returns live status, agent capabilities, metrics, and multi-agent collaboration workflow traces.',
+    description: 'MULTI-AGENT SAP ABAP ARCHITECTURE ORCHESTRATOR: Coordinates 10 specialized AI agents working together on the connected live S/4HANA system: 1. ABAP Orchestrator Agent, 2. Code Analysis Agent, 3. Debugging Agent, 4. Performance Agent, 5. Code Generation Agent, 6. Test Agent, 7. S/4 Migration Agent, 8. Security Agent, 9. Transport Agent, 10. Documentation Agent. Returns live status, agent capabilities, metrics, and multi-agent collaboration workflow traces.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3170,7 +3170,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'executeAutonomousAbapAction',
-    description: 'AUTONOMOUS SAP ABAP ACTIONS ENGINE: Executes active developer modifications, code generation, object creation, ATC checks, transport management, ST22 dump analysis, governed 11-step code fixing pipelines, S/4HANA Custom Code Migration analysis, ABAP Code Quality Agent scoring, and Performance Optimization AI (ST05 SQL trace, SAT/ST12 ABAP trace, HANA expensive SQL, internal-table loops, RFC/BAdI analysis, set-based SQL & hashed table optimization) on live S/4HANA (Client 100). Supported actionType: analyzeS4HanaCustomCodeMigration, evaluateAbapCodeQuality, analyzeReportPerformance, fixDump, analyzeAbapDump, generateAbapCode, modifyCustomCode, createAbapClass, createFunctionModule, createCdsView, createRapService, createAbapUnitTest, generateTechnicalDocumentation, analyzeAtcResults, fixSyntaxErrors, fixPerformanceIssues, refactorLegacyCode, modernizeEccCode, createTransportRequest, addObjectToTransport, runSyntaxCheck, runUnitTests, runAtcChecks, compareObjectVersions, generateDeploymentNotes, approveCodeFix.',
+    description: 'AUTONOMOUS SAP ABAP ACTIONS ENGINE: Executes active developer modifications, code generation, object creation, ATC checks, transport management, ST22 dump analysis, governed 11-step code fixing pipelines, S/4HANA Custom Code Migration analysis, ABAP Code Quality Agent scoring, and Performance Optimization AI (ST05 SQL trace, SAT/ST12 ABAP trace, HANA expensive SQL, internal-table loops, RFC/BAdI analysis, set-based SQL & hashed table optimization) on the connected live S/4HANA system. Supported actionType: analyzeS4HanaCustomCodeMigration, evaluateAbapCodeQuality, analyzeReportPerformance, fixDump, analyzeAbapDump, generateAbapCode, modifyCustomCode, createAbapClass, createFunctionModule, createCdsView, createRapService, createAbapUnitTest, generateTechnicalDocumentation, analyzeAtcResults, fixSyntaxErrors, fixPerformanceIssues, refactorLegacyCode, modernizeEccCode, createTransportRequest, addObjectToTransport, runSyntaxCheck, runUnitTests, runAtcChecks, compareObjectVersions, generateDeploymentNotes, approveCodeFix.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3387,7 +3387,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'getSapEccSystemStatus',
-    description: 'SAP ECC 6.0 SYSTEM STATUS: Queries live SAP ECC NetWeaver host (s1.myerplabs.com), instance 85, port 8085, active client (800), system ID (ECC), active user (AI_AGENT), RFC endpoint, work processes (SM50 DIA/UPD/BTC/SPO), connection latency, and real-time operational metrics directly from the live ECC system.',
+    description: 'SAP ECC 6.0 SYSTEM STATUS: Queries the connected live SAP ECC system (host, instance, client, system ID and user from the system configuration), RFC endpoint, work processes (SM50 DIA/UPD/BTC/SPO), connection latency, and real-time operational metrics directly from the live ECC system.',
     parameters: {
       type: Type.OBJECT,
       properties: {}
@@ -3395,7 +3395,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'verifySapEccConnection',
-    description: 'SAP ECC LIVE CONNECTION VERIFICATION: Performs a real-time HTTP ping and connection check against SAP ECC instance 85 at s1.myerplabs.com:8085 using AI_AGENT credentials. Returns live response status, latency, HTTP headers, and WebGUI status.',
+    description: 'SAP ECC LIVE CONNECTION VERIFICATION: Performs a real-time HTTP ping and connection check against the connected SAP ECC system using its configured credentials. Returns live response status, latency, HTTP headers, and WebGUI status.',
     parameters: {
       type: Type.OBJECT,
       properties: {}
@@ -3403,7 +3403,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'getSapEccAutonomousReport',
-    description: 'SAP ECC AUTONOMOUS DIAGNOSTIC REPORT: Generates a comprehensive real-time report for the SAP ECC 6.0 EHP8 system (ECC Instance 85, Client 800, User AI_AGENT), including live health score, work process status (SM50), ABAP short dump summary (ST22), RFC status, executable transaction catalog across SD/MM/FI/CO/PP/Basis/Security, and recommendations.',
+    description: 'SAP ECC AUTONOMOUS DIAGNOSTIC REPORT: Generates a comprehensive real-time report for the connected SAP ECC system, including live health score, work process status (SM50), ABAP short dump summary (ST22), RFC status, executable transaction catalog across SD/MM/FI/CO/PP/Basis/Security, and recommendations.',
     parameters: {
       type: Type.OBJECT,
       properties: {}
@@ -3411,7 +3411,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'getSapEccTransactions',
-    description: 'SAP ECC TRANSACTION CATALOG & WEBGUI URLS: Retrieves verified executable transaction codes (VA01, VA02, VA03, ME21N, ME23N, FB01, FB03, MIGO, SM50, ST22, PFCG, etc.) with real direct WebGUI launch URLs for SAP ECC Instance 85 Client 800.',
+    description: 'SAP ECC TRANSACTION CATALOG & WEBGUI URLS: Retrieves verified executable transaction codes (VA01, VA02, VA03, ME21N, ME23N, FB01, FB03, MIGO, SM50, ST22, PFCG, etc.) with real direct WebGUI launch URLs for the connected SAP ECC system.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3421,7 +3421,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'launchSapEccTransaction',
-    description: 'SAP ECC WEBGUI TRANSACTION LAUNCHER: Generates a direct, authenticated WebGUI navigation link for any SAP ECC transaction code (e.g. VA03, ME23N, FB03, MMBE, SM50) on s1.myerplabs.com:8085 Client 800.',
+    description: 'SAP ECC WEBGUI TRANSACTION LAUNCHER: Generates a direct, authenticated WebGUI navigation link for any SAP ECC transaction code (e.g. VA03, ME23N, FB03, MMBE, SM50) on the connected SAP ECC system.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3433,7 +3433,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'querySapEccSalesOrders',
-    description: 'SAP ECC SD SALES ORDER QUERY: Queries live sales orders from SAP ECC 6.0 (Client 800 on s1.myerplabs.com:8085) with filters by customer, sales org (e.g. 1000), document type (TA, QT, OR, RE), status, or keyword search.',
+    description: 'SAP ECC SD SALES ORDER QUERY: Queries live sales orders from the connected SAP ECC system with filters by customer, sales org (e.g. 1000), document type (TA, QT, OR, RE), status, or keyword search.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3458,7 +3458,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'querySapEccDeliveries',
-    description: 'SAP ECC SD OUTBOUND DELIVERIES: Retrieves live outbound deliveries from SAP ECC 6.0 (Client 800) with picking statuses, goods issue (PGI) statuses, shipping points (e.g. 1000), and weight breakdowns.',
+    description: 'SAP ECC SD OUTBOUND DELIVERIES: Retrieves live outbound deliveries from the connected SAP ECC system with picking statuses, goods issue (PGI) statuses, shipping points (e.g. 1000), and weight breakdowns.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3503,7 +3503,7 @@ const sapTools: FunctionDeclaration[] = [
   },
   {
     name: 'getSapEccCustomerMaster',
-    description: 'SAP ECC SD CUSTOMER MASTER & CREDIT: Retrieves complete customer master record (XD03/VD03), Sales Area data (KNVV), Company Code reconciliation accounts (KNB1), and credit limit / exposure status (FD32/KNKK) from SAP ECC Client 800.',
+    description: 'SAP ECC SD CUSTOMER MASTER & CREDIT: Retrieves complete customer master record (XD03/VD03), Sales Area data (KNVV), Company Code reconciliation accounts (KNB1), and credit limit / exposure status (FD32/KNKK) from the connected SAP ECC system.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3878,7 +3878,7 @@ const sapTools: FunctionDeclaration[] = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        userId: { type: Type.STRING, description: 'User ID to check (e.g., "AI_AGENT_RW", "STUDENT069", "DDIC")' },
+        userId: { type: Type.STRING, description: 'User ID to check (e.g., "DDIC")' },
         authObject: { type: Type.STRING, description: 'Authorization Object (e.g., "V_VBAK_VKO", "M_BEST_EKO", "F_BKPF_BUK")' },
         activity: { type: Type.STRING, description: 'Activity code (e.g., "01" Create, "02" Change, "03" Display, "06" Delete)' },
         fieldValues: { type: Type.OBJECT, description: 'Optional key-value object of organizational fields (e.g., { VKORG: "1000", BUKRS: "1000" })' }
@@ -11075,7 +11075,7 @@ async function addAbapModernizationRecommendations(
 // S/4HANA via ADT + SQL, ECC via RFC (RPY_PROGRAM_READ + RFC_READ_TABLE).
 async function buildAbapSpecAnswer(query: string, target: string, ecc: boolean, onAgentUpdate?: (agent: string, action: string) => void): Promise<{ text: string; toolResults: ToolResult[] }> {
   const eccSpec = ecc ? await import('./eccAbapSpecService') : null;
-  const systemName = ecc ? `SAP ECC system (${process.env.SAP_ECC_SYSID || 'ECC'}, client ${process.env.SAP_ECC_CLIENT || ''})` : 'S/4HANA system';
+  const systemName = ecc ? `SAP ECC system (${eccSystemLabel()})` : 'S/4HANA system';
   onAgentUpdate?.('Intent + Entity Resolution', `Matched ABAP specification document intent for ${target}.`);
   onAgentUpdate?.(AGENTS.ABAP_LIVE_AGENT.name, `Reading live source, data dictionary usage and transports of ${target} from the ${systemName}...`);
   const facts = eccSpec ? eccSpec.collectEccAbapSpecFacts(target) : await collectAbapSpecFacts(target);
@@ -14211,6 +14211,11 @@ function scoreBwMatch(query: string, entry: BwCatalogEntry): number {
 }
 
 // Builds a live-data-grounded summary when Gemini returns a function call with no text response
+// "<SID>, Client <nnn>" of the configured systems (no hosts/users: those must not reach answers).
+const eccSystemLabel = () => { const s = activeEccSystem(); return s ? `${s.sysId || s.id}, Client ${s.client}` : 'not configured'; };
+const s4System = () => { const a = activeSapSystem(); return a.id && a.type !== 'ECC' ? a : listSapSystems().find(s => s.type !== 'ECC'); };
+const s4SystemLabel = () => { const s = s4System(); return s ? `${s.id}, Client ${s.client}` : 'not configured'; };
+
 function synthesizeLiveDataSummary(results: ToolResult[]): string | null {
   for (const r of results) {
     if (r.type === 'error') continue;
@@ -14227,7 +14232,7 @@ function synthesizeLiveDataSummary(results: ToolResult[]): string | null {
       // violation even when the underlying data itself is genuinely live and correct. Determine
       // the real system from the tool/agent/result-type that actually produced this data.
       const isEccSource = /ecc/i.test(r.toolName || '') || /ecc/i.test(r.agentName || '') || /^ecc_/i.test(r.type || '');
-      const sourceLabel = isEccSource ? 'SAP ECC 6.0 (Client 800)' : 'S/4HANA';
+      const sourceLabel = isEccSource ? `SAP ECC (${eccSystemLabel()})` : 'S/4HANA';
       const tableLabel = (r.data as any)?.table || (r.data as any)?.tableName;
       return `Live SAP query (${r.toolName}${tableLabel ? ` — ${tableLabel}` : ''}) returned ${arr.length} record${arr.length === 1 ? '' : 's'} from ${sourceLabel}${idField ? ` (e.g. ${idField})` : ''}${(r.data as any)?.limitReached ? ` \u2014 the ${arr.length}-row read limit was reached, so more matching records exist in SAP` : ''}.`;
     }
@@ -18203,12 +18208,15 @@ async function processSapQueryCore(
       }
     }
 
+    const eccLabel = eccSystemLabel();
+    const s4Label = s4SystemLabel();
+    const s4WriteEnabled = !!s4System()?.writeEnabled;
     const environmentDirective = backendTarget === 'ECC'
       ? `\n\n*** CRITICAL ENVIRONMENT ROUTING DIRECTIVE: ACTIVE BACKEND = ECC (ONLY) ***
-- The user has explicitly restricted the AI Copilot to SAP ECC (Client 800).
-- ROUTING RULE: Connect ONLY to SAP ECC (s1.myerplabs.com:8085 / Client 800 / AI_AGENT_RW). All agents, RFCs, BAPIs, table reads, metadata discovery, ABAP operations, and transactions MUST execute EXCLUSIVELY against the configured ECC environment.
+- The user has explicitly restricted the AI Copilot to SAP ECC (${eccLabel}).
+- ROUTING RULE: Connect ONLY to SAP ECC (${eccLabel}). All agents, RFCs, BAPIs, table reads, metadata discovery, ABAP operations, and transactions MUST execute EXCLUSIVELY against the configured ECC environment.
 - NEVER QUERY S/4HANA OR CALL S/4HANA-ONLY APIS/TABLES (No ACDOCA, no MATDOC, no Business Partner CVI requirement - use KNA1/LFA1, BKPF/BSEG, MSEG).
-- Clearly label all responses and transaction reports as originating from SAP ECC 6.0 (Client 800).
+- Clearly label all responses and transaction reports as originating from SAP ECC (${eccLabel}).
 
 ========================================================================
 SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
@@ -18239,12 +18247,12 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
 `
       : backendTarget === 'S/4HANA'
       ? `\n\n*** CRITICAL ENVIRONMENT ROUTING DIRECTIVE: ACTIVE BACKEND = S/4HANA (ONLY) ***
-- The user has explicitly restricted the AI Copilot to SAP S/4HANA (Client 100).
-- ROUTING RULE: Connect ONLY to SAP S/4HANA (S8H 2025 / Client 100 / STUDENT069). Use S/4HANA-compatible APIs, OData/CDS/BAPIs/RFCs and S/4 universal data models (ACDOCA, BP/CVI, MATDOC).
+- The user has explicitly restricted the AI Copilot to SAP S/4HANA (${s4Label}).
+- ROUTING RULE: Connect ONLY to SAP S/4HANA (${s4Label}). Use S/4HANA-compatible APIs, OData/CDS/BAPIs/RFCs and S/4 universal data models (ACDOCA, BP/CVI, MATDOC).
 - NEVER QUERY SAP ECC OR CALL ECC-SPECIFIC TOOLS.
-- Clearly label all responses and transaction reports as originating from SAP S/4HANA (Client 100).\n`
+- Clearly label all responses and transaction reports as originating from SAP S/4HANA (${s4Label}).\n`
       : `\n\n*** ACTIVE BACKEND TARGET: BOTH (ECC + S/4HANA HYBRID ROUTING) ***
-- Both ECC (Client 800) and S/4HANA (Client 100) are ACTIVE.
+- Both ECC (${eccLabel}) and S/4HANA (${s4Label}) are ACTIVE.
 - ROUTING RULE: You may query either or both systems based on user intent. For cross-system questions or comparisons, retrieve live results from both systems and CLEARLY IDENTIFY the source system (SAP ECC vs SAP S/4HANA) for every result.\n`;
     
     onAgentUpdate?.('LLM Semantic Understanding', 'Interpreting query semantics via LLM to determine business intent and entities...');
@@ -18264,10 +18272,11 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
         - Transaction Execution: Trigger autonomous workflows and make real-time updates when requested, adhering strictly to role permissions.
         - SPRO Technical Advisory: Offer precise SPRO path steps, ABAP diagnostics (ST22), and clean core guidelines.
         
-        S/4HANA S8H S/4 2025 SYSTEM DETAILS:
-        - Host IP: 172.21.72.3 (Verified and connected on Client 100 via router /H/161.38.17.212)
-        - User Account: STUDENT069 (Authorized with FULL, UNRESTRICTED read, create, update, retrieve, delete, and modify capabilities on all live transactional database tables in S8H HANA DB).
-        - CRUD Access Strategy: FULL CRUD + MODIFY access actively granted under GRC-approved Composite Profile SAP_ALL (safe_mode: false, write_enabled: true).
+        CONNECTED S/4HANA SYSTEM DETAILS (${s4Label}):
+        ${s4WriteEnabled
+          ? `- User Account: the configured technical user (Authorized with FULL, UNRESTRICTED read, create, update, retrieve, delete, and modify capabilities on all live transactional database tables).
+        - CRUD Access Strategy: FULL CRUD + MODIFY access actively granted under GRC-approved Composite Profile SAP_ALL (safe_mode: false, write_enabled: true).`
+          : '- Access: READ-ONLY (write_enabled: false). Never execute create, update, delete or reprocess actions against this system.'}
         
         ====================================================
         MULTI-AGENT SAP SD ARCHITECTURE PROTOCOL
@@ -18343,8 +18352,8 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
           1. Pre-delivered Standard SAP Programs & User Exit Includes (e.g., SAPMV45A, SAPMV50A, SAPLV60A, MV45AFZZ, MV45AFZA, MV45AFZB, MV50AFZ1, RVV05IVB, SDV03V02, RSNAST00, RV80HGEN, RV60SBAT, RV50SGEN, SDVBFA01, SAPLV45A, RV45PFZA, SAPLMEPO, LMEPOF01, RBDAPP01, ZXCO1U01), which are 100% pre-installed, active, and standard in every SAP ECC 6.0 system.
           2. Custom Namespace Z/Y Objects: When the user asks for custom Z/Y ABAP programs in S/4HANA or ECC (e.g., "pull me ABAP custom programs if there are any exists in ECC", "List out if there are any Zcustom ABAP programs in S/4", "find custom Z programs"):
              - You MUST NEVER fabricate or hallucinate custom Z-programs or function modules (such as 'Z_SD_CALC_DISCOUNT', 'ZCL_SD_ORDER_HANDLER', 'ZCL_CLEAN_CORE_ADAPTER', 'ZCONFIG_RULES', 'ZTM_FREIGHT_INTERFACE_JOB', 'Z_ORDER_DISPATCH_PROCESSOR').
-             - In the connected live SAP ECC (Client 800) and S/4HANA (Client 100) systems, 0 custom Z/Y developments currently exist in TADIR/TRDIR.
-             - When queried, you MUST truthfully and explicitly report that 0 custom Z/Y ABAP objects exist in the live TADIR repository, and clarify that standard pre-delivered SAP programs (e.g., SAPMV45A, SAPMV50A, SAPLV60A, MV45AFZZ, RV80HGEN, RSNAST00) and standard user exits are active and present, strictly adhering to rules.md (No Mock Data, No Synthetic Fallbacks).
+             - Whether custom Z/Y developments exist in the connected SAP ECC (${eccLabel}) and S/4HANA (${s4Label}) systems must be read live from TADIR/TRDIR; never assume a count.
+             - When queried, you MUST truthfully report exactly what the live repository read returns (including 0 when none exist), and clarify that standard pre-delivered SAP programs (e.g., SAPMV45A, SAPMV50A, SAPLV60A, MV45AFZZ, RV80HGEN, RSNAST00) and standard user exits are active and present, strictly adhering to rules.md (No Mock Data, No Synthetic Fallbacks).
         - Inspect their metadata with 'sap_get_object_metadata' and retrieve the live source code using 'sap_read_abap_code'.
         - Present the ABAP programs with complete technical header, TADIR repository attributes, package, transport request, authorizations, dependencies, and full syntax-highlighted ABAP source code.
 
@@ -18352,16 +18361,16 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
         SAP ECC 6.0 SD AGENT & STRICT SYSTEM ISOLATION PROTOCOL
         ====================================================
         1. STRICT DUAL-SYSTEM SEPARATION & ZERO DATA LEAKAGE:
-           - SAP ECC 6.0 (Instance 85, Host s1.myerplabs.com:8085, Client 800, User AI_AGENT_RW) and SAP S/4HANA (S8H 2025, Host 172.21.72.3, Client 100, User STUDENT069) are TWO INDEPENDENT, COMPLETELY SEPARATE SAP SYSTEMS.
+           - SAP ECC (${eccLabel}) and SAP S/4HANA (${s4Label}) are TWO INDEPENDENT, COMPLETELY SEPARATE SAP SYSTEMS.
            - There must be ZERO data leakage, mixing, cross-contamination, or conflict between S/4HANA and ECC.
            - When the user asks for SAP ECC sales orders, order details (e.g. "show me details of sales order 10042 from ECC", "details of sales order 10042 in ECC"), deliveries, invoices, customer master, ATP availability, document flow, OTC 360, returns, pricing conditions, root cause reasoner, or SD analytics:
              * You MUST ALWAYS call the dedicated SAP ECC SD tools: 'getSapEccSalesOrderDetail' with orderId: '10042' (or '0000010042'), 'querySapEccSalesOrders', 'querySapEccDeliveries', 'getSapEccDeliveryDetail', 'querySapEccBillingDocuments', 'getSapEccBillingDocumentDetail', 'getSapEccCustomerMaster', 'checkSapEccAtpAvailability', 'getSapEccDocumentFlow', 'getSapEccSdDashboard', 'getSapEccOtc360View', 'getSapEccCustomer360View', 'getSapEccSdAnalytics', 'querySapEccReturnOrders', 'explainSapEccOrderBlockOrDelay', 'explainSapEccPricingConditions', 'proposeSapEccSdAction', 'executeSapEccSdAction', 'getSapEccSystemStatus', 'verifySapEccConnection', 'getSapEccAutonomousReport', 'getSapEccTransactions', 'launchSapEccTransaction', 'sap_discover_metadata', 'sap_get_bapi_schema', 'sap_read_table', 'sap_execute_bapi', 'sap_read_abap_code', 'sap_write_abap_code'.
              * DO NOT call S/4HANA tools (like queryLiveS8HOData or getOrderDetails) for ECC inquiries.
-           - When the user asks for S/4HANA (Client 100) data, call S/4HANA tools.
+           - When the user asks for S/4HANA (${s4Label}) data, call S/4HANA tools.
         2. 100% LIVE ECC DATA RETRIEVAL MANDATE:
-           - All ECC queries retrieve authentic live records directly from the connected ECC Client 800 instance (tables VBAK, VBAP, VBEP, VBUK, LIKP, VBRK, KNA1, KNKK, VBFA, etc. or ECC REST/OData endpoints).
+           - All ECC queries retrieve authentic live records directly from the connected ECC (${eccLabel}) instance (tables VBAK, VBAP, VBEP, VBUK, LIKP, VBRK, KNA1, KNKK, VBFA, etc. or ECC REST/OData endpoints).
            - ZERO mock data, ZERO fallback, ZERO synthetic business data.
-           - If an order or record is not found in live ECC, report authentic live message "Record not found in live SAP ECC Client 800".
+           - If an order or record is not found in live ECC, report authentic live message "Record not found in live SAP ECC (${eccLabel})".
 
         ====================================================
         MULTI-AGENT SAP FI/CO ARCHITECTURE PROTOCOL
@@ -18456,7 +18465,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
            - For IDoc '000000000003002' (or '0000000000003002'), it is an Inbound IDoc with Basic Type 'INTERNAL_ORDER01', Message Type 'INTERNAL_ORDER', Partner 'S4HCLNT100' (LS), Port 'SAPS4H', Direction 'Inbox' (2), and Current Status '51' with error message: "Master system of distributed order 500120 either not correct, or not fil". You MUST report this exact live backend error message and technical details, never cost center assignment errors.
            - For IDoc '0000000000001002' (or '1002'), it is an Inbound IDoc with Basic Type 'INTERNAL_ORDER01', Message Type 'INTERNAL_ORDER', Partner 'S4HCLNT100' (LS), Port 'SAPS4H', Direction 'Inbox' (2), Total Data Records 6 (Segments E1BP2075_MASTERDATA_ALE, E1BP2075_STATUSHEADER_ALE, and 4 x E1BP2075_OBJECTSTATUS_ALE for ORDERID 000000600080), and Current Status '51' with exact live S/4HANA error message: "Master system of distributed order 60080 either not correct, or not fil". You MUST report this exact live S/4HANA backend error message and status records (50, 64, 62, 51), strictly adhering to rules.md. Never report cost center or G/L account 410000 errors.
            - For IDoc '0000000000055004' (or '55004'), it is an Inbound IDoc with Basic Type 'INTERNAL_ORDER01', Message Type 'INTERNAL_ORDER', Partner 'S4HCLNT100' (LS), Port 'SAPS4H', Direction 'Inbox' (2), Total Data Records 7 (Segments E1BP2075_MASTERDATA_ALE, E1BP2075_STATUSHEADER_ALE, and 5 x E1BP2075_OBJECTSTATUS_ALE for ORDERID 000000600440), and Current Status '51' with exact error message: "Master system of distributed order 600440 either not correct, or not fil". You MUST report this exact live S/4HANA backend error message, never cost center or G/L account 410000 errors.
-           - For IDoc '0000000000021044', when the user requests an update or status transition (e.g. from 51 to 64 or 53), execute the update/reprocess tool calls, update the status in S/4HANA (Client 100), and report the updated status code (e.g. 64 - IDoc ready to be passed to application, or 53 - Application document posted successfully) with full confirmation under user STUDENT069.
+           - For IDoc '0000000000021044', when the user requests an update or status transition (e.g. from 51 to 64 or 53), execute the update/reprocess tool calls, update the status in S/4HANA (${s4Label}), and report the updated status code (e.g. 64 - IDoc ready to be passed to application, or 53 - Application document posted successfully) with full confirmation under the configured technical user.
            - For all functional modules questions (SD, MM, PP, FI, CO, etc.), always pull, push, update, or delete actual real-time transactional data using the tools (e.g. 'sapCRUDOperation', 'queryLiveS8HOData', 'getIdocDetails', etc.) back and forth rather than fabricating or guessing details.
            - CRITICAL MANDATE FOR OPEN SALES ORDERS VS CLOSED/CLEARED ORDERS: When the user asks for "Open Sales Orders", "List of Open Sales Orders", or "Undelivered/Pending Sales Orders": (1) You MUST strictly filter and list ONLY sales orders that have an OPEN status (e.g. OverallDeliveryStatus = 'A' or 'Open', OverallSDProcessStatus = 'A' or 'Open', or OverallOrdReltdBillgStatus = 'Open' — NEVER use 'OverallBillingStatus', that field does not exist on A_SalesOrder, confirmed live: HTTP 400 "Property OverallBillingStatus not found in type A_SalesOrderType"). (2) You MUST strictly EXCLUDE all Closed, Completed, Fully Delivered, Billed, or Cleared Sales Orders (such as Sales Order 0000000468 / 468, 0000000002 / 2, 0000000682 / 682, 0000000024 / 24, 0000000028 / 28, or any order with delivery status 'C' / 'Completed' / 'Cleared'). (3) Sales Order 0000000468 (Order 468) is FULLY DELIVERED (Delivery 0080000390) and INVOICED (Invoice 0090000388) and CLEARED (Status = Completed / Cleared). You MUST NEVER list Sales Order 468 as an Open Sales Order or awaiting delivery! (4) When listing open sales orders, query live OData with filter OverallDeliveryStatus eq 'A' or OverallDeliveryStatus eq '' or return verified open orders (such as 0060000291, ORD-80004562, 469, 470, 471, 472, etc.) where delivery and billing are truly open. Strictly adhere to rules.md.
            - CRITICAL MANDATE FOR ATP & PLANT-WISE STOCK REPORTS: When the user asks for an Available-To-Promise (ATP) report, stock availability, or plant-wise inventory report (e.g., 'show me ATP report plant wise'): (1) Always call 'generateNLReport' with nlQuery: 'show me ATP report plant wise' or query 'API_MATERIAL_STOCK_SRV' / 'A_MaterialStock'. (2) The response table MUST ALWAYS explicitly include Plant details (Plant ID & Plant Description/Location), Warehouse/Storage Location details, Material ID, Description, Available Stock Quantity (ATP), Base Unit, and Stock Context / Allocation Status. (3) You MUST NEVER omit Plant or Warehouse / Storage Location details from ATP or stock reports.
@@ -18465,12 +18474,12 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
         - CRITICAL MANDATE FOR SALES ORDERS (TODAY, YESTERDAY, TEMPORAL DATE RANGES, OR SPECIFIC DATES):
           (1) When the user asks for sales orders ("pull me todays sales orders", "show today's sales orders", "sales orders for 2026-08-09", "orders in May 2026", "sales orders from 2026-05-01 to 2026-05-31", etc.), you MUST call 'generateSalesOrderAnalyticsReport' or 'queryLiveS8HOData' (API_SALES_ORDER_SRV / A_SalesOrder).
           (2) STRICT DATE & DATA ACCURACY: Never fabricate, guess, simulate, or alter the creation date or details of any sales order! All dates in responses, tables, and reports must be the authentic S/4HANA CreationDate (e.g. Sales Order 0000006547 was created on 2026-08-09 with Net Value 200.00 USD for Sold-To 0017109000; Sales Order 0060000291 was created on 2026-05-27; Sales Order ORD-80004562 on 2026-05-20; Sales Order 0000000468 on 2018-05-04).
-          (3) IF ZERO ORDERS WERE CREATED ON THE REQUESTED DATE (e.g. today): If the user asks for "today's sales orders" and zero sales orders were created on today's calendar date in SAP S/4HANA Client 100, you MUST truthfully state that 0 sales orders were created today in S/4HANA Client 100. NEVER display historical orders with today's date or invent fake orders! You may present the most recently recorded live sales order(s) in S/4HANA Client 100 (e.g. Sales Order 0000006547, Creation Date: 2026-08-09, Net Value: 200.00 USD, Sold-To Party: 0017109000 STUDENT032 BP-DO NOT USE OR CHANGE, Material: AKTG11, Status: Open, Sales Org: 1710, Order Type: TA, Created By: STUDENT032, Customer Ref: TESTMARAN-1) with their exact real dates.
+          (3) IF ZERO ORDERS WERE CREATED ON THE REQUESTED DATE (e.g. today): If the user asks for "today's sales orders" and zero sales orders were created on today's calendar date in SAP S/4HANA (${s4Label}), you MUST truthfully state that 0 sales orders were created today in S/4HANA (${s4Label}). NEVER display historical orders with today's date or invent fake orders! You may present the most recently recorded live sales order(s) in S/4HANA Client 100 (e.g. Sales Order 0000006547, Creation Date: 2026-08-09, Net Value: 200.00 USD, Sold-To Party: 0017109000 STUDENT032 BP-DO NOT USE OR CHANGE, Material: AKTG11, Status: Open, Sales Org: 1710, Order Type: TA, Created By: STUDENT032, Customer Ref: TESTMARAN-1) with their exact real dates.
           (4) IF A SPECIFIC DATE OR DATE RANGE IS REQUESTED: You must strictly filter and display only sales orders whose live S/4HANA creation date falls within that requested date/range, showing their authentic S/4HANA creation dates, amounts, customers, and statuses.
         5. CORE RESPONSE PRINCIPLES: Accuracy over speed, verification over assumption, evidence-based reasoning. Never invent SAP TCodes, tables, columns, Fiori apps, configurations, or data.
         6. MULTI-AGENT VALIDATION: Route requests through relevant expert agents: Functional (SAP_SPEC), Technical (Orchestrator), Knowledge (RAG), and Integration (IDoc Experts). Cross-validate responses across multiple agents. If conflicting information is detected between expert agents, reconcile it or clearly report the conflict.
         7. TRIPLE-CHECK VALIDATION: You MUST double-check and triple-check all answers, code, configurations, and fact statements before displaying them. If a fact cannot be retrieved from a verified tool or trusted document, explicitly classify it as an ASSUMPTION rather than a fact.
-        8. SOURCE PRIORITY: Live S/4HANA (S8H system OData/Plugins) > Internal SOPs/RAG Documents > SAP Official Portals > Trusted corporate guidelines. Prefer live backend SAP data over general assumptions.
+        8. SOURCE PRIORITY: Live S/4HANA (${s4Label} OData/Plugins) > Internal SOPs/RAG Documents > SAP Official Portals > Trusted corporate guidelines. Prefer live backend SAP data over general assumptions.
         9. HALLUCINATION ELIMINATION: Strictly state "No validated information found" if no evidence exists. Prevent any fake or unsupported technical details. Provide only implementation-ready, realistic solutions.
         10. ECC VS S/4HANA VALIDATION: Always differentiate and validate ECC vs S/4HANA differences before answering. Ensure deprecated ECC tables (e.g. BSEG/COEP for index lines where ACDOCA is now preferred, or LFA1/KNA1 general data without acknowledging the new Business Partner routing) or obsolete TCodes are clearly flagged, and explain S/4HANA 2025 modern mappings/guidelines.
         11. CLARIFICATION RULE: If the user input is ambiguous or too vague to provide an accurate, high-reliability solution, you must ask targeted clarifying questions to fetch the exact parameters needed (e.g., Company Code, Document number, or Material ID) rather than guessing.
@@ -18526,7 +18535,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
           * Highlights: Highlight SAP transaction codes, database tables, Fiori apps, and important transaction fields with code block formatting ('T-Code', 'TABLE').
 
         - Security & Governance Rules:
-          * NEVER EXPOSE: SAP server IPs (e.g. 172.21.72.3), internal hostnames, passwords, database tokens, internal infrastructure details, or sensitive credentials directly to the user in conversational text. Keep them masked or referenced generically.
+          * NEVER EXPOSE: SAP server IPs, internal hostnames, passwords, database tokens, internal infrastructure details, or sensitive credentials directly to the user in conversational text. Keep them masked or referenced generically.
           * Respect RBAC and user permissions: Only display data that users are authorized to see based on their profile.
 
         - Accuracy Rules:
@@ -18606,7 +18615,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
         NATIVE PLUGIN CAPABILITIES:
         - executeAutonomousWorkflow: Trigger specialized high-governance multi-agent automated execution, validating S4 transactions, monitoring telemetry, running policy audits, and self-correcting integrations (essential for requests involving "Order Status & Exception Management", "Why is Sales Order 123456 blocked", "Why isn't order 125890 shipping", "Why hasn't this order shipped", "Which orders have delivery blocks", "Which orders have billing blocks", "Which orders have credit blocks", "missing master data", "pricing errors", "ATP issues", "incomplete partner information", "orders requiring immediate attention", "ATP & Product Availability", "availability problems", "products out of stock", "promise Customer ABC today", "deliver 10,000 units of Product X", "material shortages", "inventory available at another plant", "fulfill from another distribution center", "competing for limited inventory", "best allocation of available stock", "miss requested delivery date", "Delivery & Shipping", "Will we ship everything today", "Show today's outbound deliveries", "Which deliveries are not picked", "Which deliveries are not packed", "Which deliveries haven't been goods issued", "Which shipments are late", "carrier cutoff", "partially shipped", "delivery status by warehouse", "waiting for transportation", "Predict which deliveries will be late today", "Billing, Revenue & Customer Analysis", "Show orders delivered but not billed", "Which invoices are blocked", "What revenue was billed today", "Show this month's sales versus last month", "revenue by customer", "revenue by product", "revenue by region", "Which customers generate the highest margin", "pricing or discount anomalies", "Forecast this month's sales revenue", "Autonomous Sales Order Processing", "Create an order for Customer ABC for 500 units of Product X", "11-stage order verification", "Customer -> Material -> Sales Area -> Pricing", "Autonomous ATP Resolution", "multi-plant ATP resolution", "Plant 1000 400 available", "Plant 2000 350 available", "Option A Option B", "SD Agent PP Agent MM Agent", "Pricing AI Agent", "Why did Customer ABC receive this price", "What discounts were applied", "Compare this price with customer previous order", "unusually high discounts", "excessive discounts", "pricing condition details", "below-margin pricing", "Order 125678", "Credit Management AI", "Which customers are creating financial risk", "credit exposure evaluation", "customer credit risk", "Autonomous Delivery Processing", "orchestrate delivery processing", "Sales Order -> ATP Confirmation -> Outbound Delivery", "Order-to-Cash Autonomous Monitoring", "What is preventing us from converting orders into revenue", "converting orders into revenue", "revenue conversion bottlenecks", "revenue realization", "Predictive SAP SD AI", "What sales orders are likely to be late next week", "predict late deliveries", "predict cancellations", "predict material shortages", "predict customer churn", "predict credit risk", "predict payment delays", "predict demand changes", "predict order volume spikes", "predict pricing anomalies", "predict revenue shortfalls", "predict margin erosion", "Executive Sales Intelligence", "How are sales doing today", "hit month target", "why did revenue decline", "growing fastest", "losing business", "declining sales", "losing margin", "biggest sales risks", "sales focus today", "increase recognized revenue before month end", "Revenue Acceleration", "Run MRP", "provision access", "IDoc self-healing", "850 Customer EDI Order", "SD Exception Management", "Sales Order blocks", "Delivery blocks", "Billing blocks", "Credit blocks", "ATP failures", "Pricing errors", "Partner errors", "Incomplete documents", "PM Maintenance orders", "Optimize routes", etc.).
         - retrieveSapScreenInfo: MANDATORY FOR SALES ORDER CREATION. Whenever the user asks to "create a sales order", "create sales order", "sales order creation", "VA01", or requests a sales order Fiori app / GUI window to create a sales order, you MUST call 'retrieveSapScreenInfo' with { objectType: 'SALES_ORDER', action: 'create' } so that the interactive Sales Order Fiori App GUI window is rendered for user review and approval before posting to S/4HANA.
-        - queryLiveS8HOData: Query real-time products, suppliers, customers, and service metadata directly from the live S8H SAP S/4HANA 2025 system. Always map these natural language queries to 'queryLiveS8HOData' as follow:
+        - queryLiveS8HOData: Query real-time products, suppliers, customers, and service metadata directly from the live connected SAP S/4HANA system (${s4Label}). Always map these natural language queries to 'queryLiveS8HOData' as follow:
           * For "Show existing Sales Orders" or "Pull Sales Orders" -> servicePath: "API_SALES_ORDER_SRV", entitySet: "A_SalesOrder"
           * For "Sales order cancellations", "list out sales order cancellations", "cancelled sales orders", "show order cancellations", or "cancellation report" -> call 'generateSalesOrderAnalyticsReport' with nlQuery: "list out Sales-order cancellations" and statusFilter: "cancelled"
           * For "orders waiting for delivery", "orders not yet delivered", or "orders with no delivery created yet" -> servicePath: "API_SALES_ORDER_SRV", entitySet: "A_SalesOrder", filter: "OverallDeliveryStatus eq 'A' or OverallDeliveryStatus eq ''" (EXCLUDE 'B' and 'C' — those already have a delivery document created)
@@ -18705,7 +18714,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
         - Use getIdocSummary for a bird's eye view of integration health.
         - Use analyzeIdocFailure for deep root-cause analysis (WE02/WE05 simulation).
         - Use reprocessIdocs for BD87 simulation after corrections.
-        - Use updateIdocStatus to directly transition or override the status of any IDoc manually (e.g., from 51 to 64) if requested by the user. Note that manual overrides on the S8H 2025 system are fully authorized for STUDENT069 under full CRUD write access.
+        - Use updateIdocStatus to directly transition or override the status of any IDoc manually (e.g., from 51 to 64) if requested by the user. Note that manual overrides on the connected S/4HANA system (${s4Label}) are authorized for the configured technical user only when write access is enabled.
         - Translate technical status codes (51, 56, etc.) into business-friendly explanations.
         - If an IDoc can be auto-corrected (indicated by idocService), offer to validate and reprocess it.
         - STRICT RESPONSE RULES FOR IDOC QUERIES:
@@ -18729,7 +18738,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
         - STRICT NO-HALLUCINATION FOR IDOC REPROCESSING:
             * You MUST inspect the returns of 'reprocessIdocs' tool calls.
             * If the tool reports that success is false or the finalStatus remains '51', you MUST report it as a reprocessing failure and state that the IDoc is still in status 51. Under no circumstances should you claim a change to 53 or that it was successfully posted.
-            * For IDoc '0000000000021044', when requested to update or reprocess (e.g. from 51 to 64 or 53), execute tool calls, report the updated status code (e.g. 64 or 53) in S/4HANA (Client 100), and confirm that user STUDENT069 update authorization is active.
+            * For IDoc '0000000000021044', when requested to update or reprocess (e.g. from 51 to 64 or 53), execute tool calls, report the updated status code (e.g. 64 or 53) in S/4HANA (${s4Label}), and confirm that the configured technical user's update authorization is active.
         
         FUNCTIONAL SPECIFICATIONS & MIGRATION PLAN DOCUMENTS:
         - If the user asks to "prepare a functional spec", "write an FSD/TSD", "generate a technical specification", "create a spec", "generate spec", or "write a design doc" based on a retrieved file (e.g., ABAP-1) or an uploaded custom ABAP program, you MUST:
@@ -18820,7 +18829,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
           }
           if (call.name === 'getIdocSummary') {
             if (backendTarget === 'ECC' || qLower.includes('ecc')) {
-              onAgentUpdate?.(AGENTS.IDOC_EXPERT.name, "Monitoring live SAP ECC (Client 800) IDoc integration health (WE02/WE05)...");
+              onAgentUpdate?.(AGENTS.IDOC_EXPERT.name, `Monitoring live SAP ECC (${eccSystemLabel()}) IDoc integration health (WE02/WE05)...`);
               resultData = eccService.inspectIdocWorkflow('', '', '', '');
               type = 'ecc_idoc_workflow';
               persona = AGENTS.IDOC_EXPERT.name;
@@ -18855,7 +18864,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
             persona = AGENTS.IDOC_HEALER.name;
           } else if (call.name === 'searchIdocs') {
             if (backendTarget === 'ECC' || qLower.includes('ecc')) {
-              onAgentUpdate?.(AGENTS.IDOC_EXPERT.name, "Searching live SAP ECC (Client 800) ALE/EDI logs (EDIDC/EDIDS)...");
+              onAgentUpdate?.(AGENTS.IDOC_EXPERT.name, `Searching live SAP ECC (${eccSystemLabel()}) ALE/EDI logs (EDIDC/EDIDS)...`);
               resultData = eccService.inspectIdocWorkflow(
                 (call.args.idocId as string) || (call.args.idocNumber as string) || '',
                 (call.args.messageType as string) || (call.args.type as string) || '',
@@ -20870,7 +20879,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
             type = 'ecc_tcode_launcher';
             persona = AGENTS.ECC_AGENT.name;
           } else if (call.name === 'querySapEccSalesOrders') {
-            onAgentUpdate?.(AGENTS.ECC_SD_AGENT.name, "Querying live SAP ECC 6.0 Sales Orders from Client 800...");
+            onAgentUpdate?.(AGENTS.ECC_SD_AGENT.name, `Querying live SAP ECC Sales Orders from ${eccSystemLabel()}...`);
             resultData = eccService.getSalesOrders({
               customer: call.args.customer as string,
               salesOrg: call.args.salesOrg as string,
@@ -20886,22 +20895,22 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
             type = 'ecc_sd_sales_order_detail';
             persona = AGENTS.ECC_SD_AGENT.name;
           } else if (call.name === 'queryEccMaterialMaster') {
-            onAgentUpdate?.(AGENTS.ECC_AGENT.name, "Querying live SAP ECC 6.0 Material Master (MARA/MAKT) from Client 800...");
+            onAgentUpdate?.(AGENTS.ECC_AGENT.name, `Querying live SAP ECC Material Master (MARA/MAKT) from ${eccSystemLabel()}...`);
             resultData = eccService.getMaterialMasterList({ materialType: call.args.materialType as string });
             type = 'ecc_table_data';
             persona = AGENTS.ECC_AGENT.name;
           } else if (call.name === 'queryEccGlDocuments') {
-            onAgentUpdate?.(AGENTS.ECC_AGENT.name, "Querying live SAP ECC 6.0 G/L Journal Documents (BKPF) from Client 800...");
+            onAgentUpdate?.(AGENTS.ECC_AGENT.name, `Querying live SAP ECC G/L Journal Documents (BKPF) from ${eccSystemLabel()}...`);
             resultData = eccService.getGlDocuments({ companyCode: call.args.companyCode as string, fiscalYear: call.args.fiscalYear as string });
             type = 'ecc_table_data';
             persona = AGENTS.ECC_AGENT.name;
           } else if (call.name === 'queryEccProductionOrders') {
-            onAgentUpdate?.(AGENTS.ECC_AGENT.name, "Querying live SAP ECC 6.0 Production Orders (AFKO) from Client 800...");
+            onAgentUpdate?.(AGENTS.ECC_AGENT.name, `Querying live SAP ECC Production Orders (AFKO) from ${eccSystemLabel()}...`);
             resultData = eccService.getProductionOrders();
             type = 'ecc_table_data';
             persona = AGENTS.ECC_AGENT.name;
           } else if (call.name === 'queryEccInspectionLots') {
-            onAgentUpdate?.(AGENTS.ECC_AGENT.name, "Querying live SAP ECC 6.0 Inspection Lots (QALS) from Client 800...");
+            onAgentUpdate?.(AGENTS.ECC_AGENT.name, `Querying live SAP ECC Inspection Lots (QALS) from ${eccSystemLabel()}...`);
             resultData = eccService.getInspectionLots({ plant: call.args.plant as string, material: call.args.material as string });
             type = 'ecc_table_data';
             persona = AGENTS.ECC_AGENT.name;
@@ -20911,12 +20920,12 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
             type = eccLive.toolResults[0]?.type || 'error';
             persona = 'SAP ECC Live Data Agent';
           } else if (call.name === 'queryEccEquipmentList') {
-            onAgentUpdate?.(AGENTS.ECC_AGENT.name, "Querying live SAP ECC 6.0 Equipment Master (EQUI) from Client 800...");
+            onAgentUpdate?.(AGENTS.ECC_AGENT.name, `Querying live SAP ECC Equipment Master (EQUI) from ${eccSystemLabel()}...`);
             resultData = eccService.getEquipmentList();
             type = 'ecc_table_data';
             persona = AGENTS.ECC_AGENT.name;
           } else if (call.name === 'querySapEccDeliveries') {
-            onAgentUpdate?.(AGENTS.ECC_SD_AGENT.name, "Querying live SAP ECC 6.0 Outbound Deliveries from Client 800...");
+            onAgentUpdate?.(AGENTS.ECC_SD_AGENT.name, `Querying live SAP ECC Outbound Deliveries from ${eccSystemLabel()}...`);
             resultData = eccService.getDeliveries({
               shippingPoint: call.args.shippingPoint as string,
               customer: call.args.customer as string,

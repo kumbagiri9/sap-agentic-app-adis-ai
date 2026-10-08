@@ -195,5 +195,5 @@ export async function decideLiveUpdateProposal(proposalId: string, decision: 'ap
   const check = await sapApi.queryS8HOData(p.target.service, `${p.target.entitySet}(${p.keyPredicate})`, '');
   const after = check && !check.error ? (Array.isArray(check) ? check[0] : check) : null;
   const confirmed = after ? Object.keys(p.payload).map(k => `${k} = ${odataDate(after[k])}`).join(', ') : '';
-  return { success: true, message: `Approved and executed live on S/4HANA (client 100): ${p.title} ${p.keyPredicate} updated.${confirmed ? ` Read back from SAP: ${confirmed}.` : ''}`, data: result };
+  return { success: true, message: `Approved and executed live on S/4HANA (${activeSapSystem().id}, client ${sapClient()}): ${p.title} ${p.keyPredicate} updated.${confirmed ? ` Read back from SAP: ${confirmed}.` : ''}`, data: result };
 }

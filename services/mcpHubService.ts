@@ -106,7 +106,7 @@ export class MCPHubService {
     if (capabilities.includes('rfc_execute_function')) {
       this.localTools.push({
         name: 'ecc_rfc_execute_function',
-        description: 'UNVERIFIED-AGAINST-LIVE-ECC (blocked pending S_RFC authorization for AI_AGENT, ' +
+        description: 'UNVERIFIED-AGAINST-LIVE-ECC (blocked pending S_RFC authorization for the configured technical user, ' +
           'not yet exercised end-to-end): Generic live RFC/BAPI function-module executor via native ' +
           'RFC (SAP GUI Automation). Calls any RFC-enabled function module with named import parameters ' +
           'and table rows, and reads back only the explicitly named export parameters/output tables ' +
@@ -132,7 +132,7 @@ export class MCPHubService {
     if (capabilities.includes('hana_metadata_discovery')) {
       this.localTools.push({
         name: 'hana_metadata_discovery',
-        description: 'Live SAP HANA DB (BTP-connected S8H HANA database) schema discovery. Dynamically discovers real schemas, tables, views, and columns matching a search term via SYS.SCHEMAS/SYS.TABLES/SYS.VIEWS/SYS.TABLE_COLUMNS catalog queries — never a hardcoded object list. Use this BEFORE hana_sql_query to confirm real table/column names. Never returns mock data — fails honestly with the real connection error if the live HANA database cannot be reached.',
+        description: 'Live SAP HANA DB (BTP-connected S/4HANA HANA database) schema discovery. Dynamically discovers real schemas, tables, views, and columns matching a search term via SYS.SCHEMAS/SYS.TABLES/SYS.VIEWS/SYS.TABLE_COLUMNS catalog queries — never a hardcoded object list. Use this BEFORE hana_sql_query to confirm real table/column names. Never returns mock data — fails honestly with the real connection error if the live HANA database cannot be reached.',
         parameters: {
           type: Type.OBJECT,
           properties: {
@@ -148,7 +148,7 @@ export class MCPHubService {
     if (capabilities.includes('hana_sql_query')) {
       this.localTools.push({
         name: 'hana_sql_query',
-        description: 'Live SAP HANA DB (BTP-connected S8H HANA database) read-only SQL execution. Executes exactly ONE validated read-only SELECT (or WITH ... SELECT) statement directly against the live HANA database and returns the real result rows. Only ever use table/column names already confirmed live via hana_metadata_discovery — never invent names. INSERT/UPDATE/DELETE/DDL/multi-statement SQL is rejected before execution. Never returns mock data — fails honestly with the real connection/validation error if the query cannot be run.',
+        description: 'Live SAP HANA DB (BTP-connected S/4HANA HANA database) read-only SQL execution. Executes exactly ONE validated read-only SELECT (or WITH ... SELECT) statement directly against the live HANA database and returns the real result rows. Only ever use table/column names already confirmed live via hana_metadata_discovery — never invent names. INSERT/UPDATE/DELETE/DDL/multi-statement SQL is rejected before execution. Never returns mock data — fails honestly with the real connection/validation error if the query cannot be run.',
         parameters: {
           type: Type.OBJECT,
           properties: {

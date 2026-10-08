@@ -1,4 +1,6 @@
 
+import { activeEccSystem, listSapSystems, sapHostLabel } from './platform/sapSystems';
+
 export interface ConnectorConfig {
   enabled: boolean;
   type: string;
@@ -20,8 +22,8 @@ export class EnterpriseConfigService {
     databricks: { enabled: true, type: 'Data Lake', endpoint: 'https://adb-123.azuredatabricks.net', catalog: 'main' },
     snowflake: { enabled: true, type: 'Data Warehouse', warehouse: 'QUERY_WH', database: 'CORP_DATA' },
     aws_s3: { enabled: true, type: 'Storage', bucket: 'enterprise-data-lake', region: 'us-east-1' },
-    sap_ecc: { enabled: true, type: 'ERP', endpoint: 'https://ecc-prod.company.com' },
-    sap_s8h: { enabled: true, type: 'S/4HANA ERP', endpoint: 'https://mmc-s4sap11.mmc.1stbasis.com:44300' },
+    sap_ecc: { enabled: true, type: 'ERP', endpoint: '' },
+    sap_s8h: { enabled: true, type: 'S/4HANA ERP', endpoint: '' },
     sap_datasphere: { enabled: false, type: 'Analytics' },
     local_agent: { enabled: true, type: 'Local Knowledge', endpoint: 'C:/sap' },
     github_mcp: { 
@@ -77,16 +79,27 @@ export class EnterpriseConfigService {
     return EnterpriseConfigService.instance;
   }
 
+  // SAP endpoints are the configured systems of the connected-systems registry.
+  private withSapEndpoints(): Record<string, ConnectorConfig> {
+    const ecc = activeEccSystem();
+    const s4 = listSapSystems().find(s => s.type !== 'ECC');
+    return {
+      ...this.configs,
+      sap_ecc: { ...this.configs.sap_ecc, enabled: !!ecc, endpoint: ecc ? sapHostLabel(ecc) : '' },
+      sap_s8h: { ...this.configs.sap_s8h, enabled: !!s4, endpoint: s4 ? sapHostLabel(s4) : '' }
+    };
+  }
+
   public getConnector(name: string): ConnectorConfig | undefined {
-    return this.configs[name];
+    return this.withSapEndpoints()[name];
   }
 
   public getAllConnectors(): Record<string, ConnectorConfig> {
-    return this.configs;
+    return this.withSapEndpoints();
   }
 
   public isEnabled(name: string): boolean {
-    return this.configs[name]?.enabled || false;
+    return this.withSapEndpoints()[name]?.enabled || false;
   }
 }
 

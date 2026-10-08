@@ -49,7 +49,11 @@ function normalize(raw: Partial<SapSystem>): SapSystem | null {
     cdsFirst: s.cdsFirst ?? true,
     hanaGuardrails: s.hanaGuardrails ?? true,
     writeEnabled: s.writeEnabled ?? false,
-    language: s.language || 'EN'
+    language: s.language || 'EN',
+    host: s.host || undefined,
+    sysId: s.sysId || undefined,
+    instanceNo: s.instanceNo || undefined,
+    connector: s.connector === 'soap' || s.connector === 'rfc-sdk' ? s.connector : undefined
   };
 }
 

@@ -3,6 +3,10 @@
 // joins and aggregations are done here from single-table reads. Table and field names are validated against
 // the live data dictionary (DD03L) before any read; every value shown comes from the ECC system.
 import { sapEccTableGateway } from './eccTableGateway';
+import { activeEccSystem } from './platform/sapSystems';
+
+// Dictionary caches are per connected ECC system.
+const sysKey = () => activeEccSystem()?.id || '';
 
 type Llm = (systemInstruction: string, prompt: string) => Promise<string>;
 type Row = Record<string, string>;
@@ -148,7 +152,7 @@ const schemaCache = new Map<string, { at: number; fields: Map<string, FieldInfo>
 /** Live field list of an ECC table from DD03L (+ short texts from DD04T). */
 export function eccTableSchema(table: string): Map<string, FieldInfo> {
   const t = table.toUpperCase();
-  const cached = schemaCache.get(t);
+  const cached = schemaCache.get(`${sysKey()}|${t}`);
   if (cached && Date.now() - cached.at < 3_600_000) return cached.fields;
   const dd = read('DD03L', ['FIELDNAME', 'KEYFLAG', 'ROLLNAME', 'DOMNAME', 'CHECKTABLE', 'DATATYPE', 'LENG', 'DECIMALS', 'POSITION'], toOptionLines(`TABNAME = ${quote(t)} AND AS4LOCAL = 'A'`), 500);
   const rows: Row[] = (dd.rows || []).filter((r: Row) => r.FIELDNAME && !r.FIELDNAME.startsWith('.'));
@@ -163,7 +167,7 @@ export function eccTableSchema(table: string): Map<string, FieldInfo> {
     } catch { /* texts are optional */ }
   }
   const fields = new Map<string, FieldInfo>(rows.map(r => [r.FIELDNAME, { name: r.FIELDNAME, key: r.KEYFLAG === 'X', type: r.DATATYPE, length: Number(r.LENG) || 0, decimals: Number(r.DECIMALS) || 0, text: texts.get(r.ROLLNAME) || '', domain: (r.DOMNAME || '').trim(), checkTable: (r.CHECKTABLE || '').trim().replace(/^\*$/, '') }]));
-  schemaCache.set(t, { at: Date.now(), fields });
+  schemaCache.set(`${sysKey()}|${t}`, { at: Date.now(), fields });
   return fields;
 }
 
@@ -173,7 +177,7 @@ export function eccCodeTexts(info: FieldInfo, values: string[]): Map<string, str
   const out = new Map<string, string>();
   const vals = [...new Set(values.map(v => String(v || '').trim()).filter(Boolean))].slice(0, 300);
   if (!vals.length || NUMERIC.has(info.type) || ['DATS', 'TIMS', 'CUKY', 'UNIT', 'LANG'].includes(info.type)) return out;
-  const cacheKey = `${info.domain}|${info.checkTable}`;
+  const cacheKey = `${sysKey()}|${info.domain}|${info.checkTable}`;
   const cached = codeTextCache.get(cacheKey) || new Map<string, string>();
   const missing = vals.filter(v => !cached.has(v));
   try {
@@ -441,7 +445,7 @@ Rules: at most 4 steps; linkFrom restricts a later step to the values found in a
       'You are a senior SAP ECC consultant. Answer the question ONLY from the live ECC rows provided (read with RFC_READ_TABLE just now). Quote document numbers, amounts and dates exactly. Mention if results were truncated. Amounts in different currencies are NOT comparable: never rank or add them across currencies; when several currencies appear, rank within each currency (start with the currency that has the most rows) and say that no currency conversion was applied. Quantity totals over different materials can mix units of measure; say so when the rows carry no unit field. Code meanings: use ONLY the *_TEXT columns (the texts maintained in SAP); if a code has no text, show the code alone and never add a meaning for it. Amounts summed from tables with a debit/credit indicator (SHKZG) are signed: debit (S) positive, credit (H) negative; on vendor accounts a negative balance is an amount owed to the vendor. Only call results truncated when the "truncated" list is not empty. If the rows do not answer the question, say so and say which data is missing; when "dataPeriods" is given, say which periods do have data and suggest asking for one of them. Never invent values. Use short headings and bullet points; do not mention JSON.',
       `Question: ${question}\n\nLive ECC data:\n${evidence}`)).trim();
   } catch { /* the table below is still shown */ }
-  const note = `Live SAP ECC data read just now with RFC_READ_TABLE (client ${process.env.SAP_ECC_CLIENT || ''}). Reads: ${executed.join('; ')}.${truncated.length ? ` Limits: ${truncated.join('; ')}.` : ''}${dataPeriods ? ` ${dataPeriods}` : ''} Grouping and totals are calculated from these rows.`;
+  const note = `Live SAP ECC data read just now with RFC_READ_TABLE (client ${activeEccSystem()?.client || ''}). Reads: ${executed.join('; ')}.${truncated.length ? ` Limits: ${truncated.join('; ')}.` : ''}${dataPeriods ? ` ${dataPeriods}` : ''} Grouping and totals are calculated from these rows.`;
   return {
     text: answer || `Live ECC read returned ${rows.length} row(s).`,
     toolResults: [{

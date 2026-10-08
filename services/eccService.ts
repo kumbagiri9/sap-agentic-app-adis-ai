@@ -104,58 +104,28 @@ import {
   SapSafetyAuditLogEntry,
   SapSafetyStats
 } from '../types';
-
-const getEnv = (key: string, defaultValue: string): string => {
-  try {
-    if (typeof process !== 'undefined' && process.env && process.env[key]) {
-      return process.env[key] as string;
-    }
-    if (typeof import.meta !== 'undefined' && (import.meta as any).env && (import.meta as any).env[`VITE_${key}`]) {
-      return (import.meta as any).env[`VITE_${key}`];
-    }
-  } catch {}
-  return defaultValue;
-};
+import { activeEccSystem } from './platform/sapSystems';
 
 export class EccService {
-  public config: SapEccConnectionConfig = {
-    host: getEnv('SAP_ECC_HOST', 's1.myerplabs.com'),
-    port: parseInt(getEnv('SAP_ECC_PORT', '8085'), 10) || 8085,
-    instanceNo: getEnv('SAP_ECC_INSTANCE_NO', '85'),
-    user: getEnv('SAP_ECC_USER', 'AI_AGENT'),
-    client: getEnv('SAP_ECC_CLIENT', '800'),
-    sysId: getEnv('SAP_ECC_SYSID', 'ECC'),
-    baseUrl: getEnv('SAP_ECC_URL', `http://${getEnv('SAP_ECC_HOST', 's1.myerplabs.com')}:${parseInt(getEnv('SAP_ECC_PORT', '8085'), 10) || 8085}`),
-    webguiUrl: getEnv('SAP_ECC_WEBGUI', `http://${getEnv('SAP_ECC_HOST', 's1.myerplabs.com')}:${parseInt(getEnv('SAP_ECC_PORT', '8085'), 10) || 8085}/sap/bc/gui/sap/its/webgui`),
-    rfcUrl: getEnv('SAP_ECC_RFC_URL', `http://${getEnv('SAP_ECC_HOST', 's1.myerplabs.com')}:${parseInt(getEnv('SAP_ECC_PORT', '8085'), 10) || 8085}/sap/bc/srt/rfc/sap/`),
-    authType: 'Basic',
-    isLive: true
-  };
-
-  constructor() {
-    const host = getEnv('SAP_ECC_HOST', 's1.myerplabs.com');
-    const port = parseInt(getEnv('SAP_ECC_PORT', '8085'), 10) || 8085;
-    const instanceNo = getEnv('SAP_ECC_INSTANCE_NO', '85');
-    const user = getEnv('SAP_ECC_USER', 'AI_AGENT');
-    const client = getEnv('SAP_ECC_CLIENT', '800');
-    const sysId = getEnv('SAP_ECC_SYSID', 'ECC');
-    const baseUrl = getEnv('SAP_ECC_URL', `http://${host}:${port}`);
-    const webguiUrl = getEnv('SAP_ECC_WEBGUI', `${baseUrl}/sap/bc/gui/sap/its/webgui`);
-    const rfcUrl = getEnv('SAP_ECC_RFC_URL', `${baseUrl}/sap/bc/srt/rfc/sap/`);
-
-    this.config = {
-      host,
+  /** Connection view of the ECC system selected for the current request (connected-systems registry). */
+  public get config(): SapEccConnectionConfig {
+    const s = activeEccSystem();
+    const origin = s?.url || (s?.webgui || '').replace(/^(https?:\/\/[^\/]+).*$/i, '$1');
+    let host = '', port = 0;
+    try { const u = new URL(origin); host = u.hostname; port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80); } catch {}
+    return {
+      host: s?.host || host,
       port,
-      instanceNo,
-      user,
-      client,
-      sysId,
-      baseUrl,
-      webguiUrl,
-      rfcUrl,
+      instanceNo: s?.instanceNo || (String(port).match(/^(?:80|443|81)(\d\d)$/) || [])[1] || '',
+      user: s?.user || '',
+      client: s?.client || '',
+      sysId: s?.sysId || s?.id || '',
+      baseUrl: origin,
+      webguiUrl: s?.webgui || (origin ? `${origin}/sap/bc/gui/sap/its/webgui` : ''),
+      rfcUrl: origin ? `${origin}/sap/bc/srt/rfc/sap/` : '',
       authType: 'Basic',
       isLive: true
-    };
+    } as SapEccConnectionConfig;
   }
 
   private transactions: SapEccTransaction[] = [
@@ -165,7 +135,7 @@ export class EccService {
       description: 'Create Sales Order',
       module: 'SD',
       category: 'Sales Order Management',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=VA01&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=VA01',
       pfcgAuthObject: 'V_VBAK_VKO (ACTVT 01)',
       descriptionDetail: 'Create Standard, Rush, Quotation, or Cash Sales Orders with pricing determination.'
@@ -175,7 +145,7 @@ export class EccService {
       description: 'Change Sales Order',
       module: 'SD',
       category: 'Sales Order Management',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=VA02&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=VA02',
       pfcgAuthObject: 'V_VBAK_VKO (ACTVT 02)',
       descriptionDetail: 'Modify delivery dates, quantities, partner assignments, and pricing condition records.'
@@ -185,7 +155,7 @@ export class EccService {
       description: 'Display Sales Order',
       module: 'SD',
       category: 'Sales Order Management',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=VA03&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=VA03',
       pfcgAuthObject: 'V_VBAK_VKO (ACTVT 03)',
       descriptionDetail: 'Display sales order header, line items, partner functions, schedule lines, and document flow.'
@@ -195,7 +165,7 @@ export class EccService {
       description: 'Create Outbound Delivery with Order Ref',
       module: 'SD',
       category: 'Shipping & Delivery',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=VL01N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=VL01N',
       pfcgAuthObject: 'V_LIKP_VST (ACTVT 01)',
       descriptionDetail: 'Create picking/packing outbound deliveries referencing open sales orders for shipping point.'
@@ -205,7 +175,7 @@ export class EccService {
       description: 'Change Outbound Delivery & Post GI',
       module: 'SD',
       category: 'Shipping & Delivery',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=VL02N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=VL02N',
       pfcgAuthObject: 'V_LIKP_VST (ACTVT 02)',
       descriptionDetail: 'Confirm picking quantities, batch assignment, and trigger Post Goods Issue (PGI) inventory movement.'
@@ -215,7 +185,7 @@ export class EccService {
       description: 'Display Outbound Delivery',
       module: 'SD',
       category: 'Shipping & Delivery',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=VL03N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=VL03N',
       pfcgAuthObject: 'V_LIKP_VST (ACTVT 03)',
       descriptionDetail: 'Display delivery header, picking status, goods movement status, and shipping documents.'
@@ -225,7 +195,7 @@ export class EccService {
       description: 'Create Billing Document',
       module: 'SD',
       category: 'Billing & Invoicing',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=VF01&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=VF01',
       pfcgAuthObject: 'V_VBRK_FKA (ACTVT 01)',
       descriptionDetail: 'Generate customer invoices referencing delivery documents (PGI) or sales orders (credit/debit memos).'
@@ -235,7 +205,7 @@ export class EccService {
       description: 'Display Billing Document',
       module: 'SD',
       category: 'Billing & Invoicing',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=VF03&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=VF03',
       pfcgAuthObject: 'V_VBRK_FKA (ACTVT 03)',
       descriptionDetail: 'Display invoice details, accounting document link (FI posting), conditions, and tax lines.'
@@ -247,7 +217,7 @@ export class EccService {
       description: 'Create Purchase Order',
       module: 'MM',
       category: 'Procurement',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=ME21N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=ME21N',
       pfcgAuthObject: 'M_BEST_EKO (ACTVT 01)',
       descriptionDetail: 'Create standard purchase orders, stock transport orders, or subcontracting orders to suppliers.'
@@ -257,7 +227,7 @@ export class EccService {
       description: 'Change Purchase Order',
       module: 'MM',
       category: 'Procurement',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=ME22N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=ME22N',
       pfcgAuthObject: 'M_BEST_EKO (ACTVT 02)',
       descriptionDetail: 'Modify purchasing quantities, delivery schedules, vendor terms, and account assignment.'
@@ -267,7 +237,7 @@ export class EccService {
       description: 'Display Purchase Order',
       module: 'MM',
       category: 'Procurement',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=ME23N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=ME23N',
       pfcgAuthObject: 'M_BEST_EKO (ACTVT 03)',
       descriptionDetail: 'View purchase order header, line items, PO history (goods receipts/invoices), and release status.'
@@ -277,7 +247,7 @@ export class EccService {
       description: 'Goods Movement (GR/GI/Transfer)',
       module: 'MM',
       category: 'Inventory Management',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=MIGO&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=MIGO',
       pfcgAuthObject: 'M_MSEG_BMB (ACTVT 01)',
       descriptionDetail: 'Execute Goods Receipt (101), Goods Issue (201/261), and Plant/Storage Location Transfer Postings (301/311).'
@@ -287,7 +257,7 @@ export class EccService {
       description: 'Enter Incoming Invoice (Logistics Verification)',
       module: 'MM',
       category: 'Invoice Verification',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=MIRO&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=MIRO',
       pfcgAuthObject: 'M_RECH_WRK (ACTVT 01)',
       descriptionDetail: 'Perform 3-way matching between Vendor Invoice, Purchase Order, and Goods Receipt (GR/IR clearing).'
@@ -297,7 +267,7 @@ export class EccService {
       description: 'Display Material Master',
       module: 'MM',
       category: 'Master Data',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=MM03&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=MM03',
       pfcgAuthObject: 'M_MATE_STA (ACTVT 03)',
       descriptionDetail: 'Display material basic data, sales views, purchasing views, MRP parameters, and accounting valuation.'
@@ -307,7 +277,7 @@ export class EccService {
       description: 'Stock Overview',
       module: 'MM',
       category: 'Inventory Management',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=MMBE&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=MMBE',
       pfcgAuthObject: 'M_MATE_WWR (ACTVT 03)',
       descriptionDetail: 'Real-time multi-tier stock view across company codes, plants, storage locations, and batches.'
@@ -319,7 +289,7 @@ export class EccService {
       description: 'Post Financial Document',
       module: 'FI',
       category: 'General Ledger',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=FB01&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=FB01',
       pfcgAuthObject: 'F_BKPF_BUK (ACTVT 01)',
       descriptionDetail: 'Post manual journal entries, accruals, prepayments, and cross-company financial transactions.'
@@ -329,7 +299,7 @@ export class EccService {
       description: 'Display Financial Document',
       module: 'FI',
       category: 'General Ledger',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=FB03&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=FB03',
       pfcgAuthObject: 'F_BKPF_BUK (ACTVT 03)',
       descriptionDetail: 'Display FI document header (BKPF) and line item postings (BSEG), tax codes, and clearing status.'
@@ -339,7 +309,7 @@ export class EccService {
       description: 'Vendor Line Item Display (AP)',
       module: 'FI',
       category: 'Accounts Payable',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=FBL1N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=FBL1N',
       pfcgAuthObject: 'F_LFA1_BUK (ACTVT 03)',
       descriptionDetail: 'Display open, cleared, and all line items for supplier accounts with aging analysis.'
@@ -349,7 +319,7 @@ export class EccService {
       description: 'Customer Line Item Display (AR)',
       module: 'FI',
       category: 'Accounts Receivable',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=FBL5N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=FBL5N',
       pfcgAuthObject: 'F_KNA1_BUK (ACTVT 03)',
       descriptionDetail: 'Display open, cleared, and all customer ledger balances with dunning and payment terms.'
@@ -359,7 +329,7 @@ export class EccService {
       description: 'G/L Account Balance Display',
       module: 'FI',
       category: 'General Ledger',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=FS10N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=FS10N',
       pfcgAuthObject: 'F_SKA1_BUK (ACTVT 03)',
       descriptionDetail: 'Display monthly balance summaries, debit/credit totals, and drilldown to line items.'
@@ -369,7 +339,7 @@ export class EccService {
       description: 'Display Cost Center',
       module: 'CO',
       category: 'Cost Center Accounting',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=KS03&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=KS03',
       pfcgAuthObject: 'K_CSKS_SET (ACTVT 03)',
       descriptionDetail: 'Display cost center master data, hierarchy assignment, and responsible manager in controlling area.'
@@ -381,7 +351,7 @@ export class EccService {
       description: 'Stock/Requirements List (MRP Cockpit)',
       module: 'PP',
       category: 'Material Requirements Planning',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=MD04&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=MD04',
       pfcgAuthObject: 'M_MTDI_WWR (ACTVT 03)',
       descriptionDetail: 'Dynamic real-time display of material stock, planned orders, production orders, and reservations.'
@@ -391,7 +361,7 @@ export class EccService {
       description: 'Create Production Order',
       module: 'PP',
       category: 'Shop Floor Control',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=CO01&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=CO01',
       pfcgAuthObject: 'C_AFKO_AWK (ACTVT 01)',
       descriptionDetail: 'Create shop floor production order with routing, BOM explosion, and capacity scheduling.'
@@ -401,7 +371,7 @@ export class EccService {
       description: 'Display Production Order',
       module: 'PP',
       category: 'Shop Floor Control',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=CO03&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=CO03',
       pfcgAuthObject: 'C_AFKO_AWK (ACTVT 03)',
       descriptionDetail: 'View production order status (CRTD, PREL, REL, PCNF, CNF), component allocation, and operations.'
@@ -413,7 +383,7 @@ export class EccService {
       description: 'Work Process Overview',
       module: 'Basis',
       category: 'System Monitoring',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=SM50&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=SM50',
       pfcgAuthObject: 'S_ADMI_FCD (PADM)',
       descriptionDetail: 'Monitor active dialog, update, batch, spool, and enqueue work processes in real time.'
@@ -423,7 +393,7 @@ export class EccService {
       description: 'System Log Analysis',
       module: 'Basis',
       category: 'System Diagnostics',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=SM21&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=SM21',
       pfcgAuthObject: 'S_TABU_DIS',
       descriptionDetail: 'Audit SAP kernel syslog entries, database disconnects, communication errors, and lock events.'
@@ -433,7 +403,7 @@ export class EccService {
       description: 'ABAP Runtime Errors (Short Dumps)',
       module: 'Basis',
       category: 'Developer Diagnostics',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=ST22&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=ST22',
       pfcgAuthObject: 'S_DEVELOP',
       descriptionDetail: 'Inspect runtime exceptions, memory overflows, DYNPRO conversions, and ABAP call stacks.'
@@ -443,7 +413,7 @@ export class EccService {
       description: 'Overview of Background Jobs',
       module: 'Basis',
       category: 'Job Administration',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=SM37&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=SM37',
       pfcgAuthObject: 'S_BTCH_JOB',
       descriptionDetail: 'Monitor scheduled, running, completed, and canceled batch background jobs (BTC processes).'
@@ -453,7 +423,7 @@ export class EccService {
       description: 'Display and Delete Lock Entries',
       module: 'Basis',
       category: 'Enqueue Administration',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=SM12&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=SM12',
       pfcgAuthObject: 'S_ENQUE',
       descriptionDetail: 'Manage database table lock arguments (ENQUEUE/DEQUEUE) preventing concurrency deadlock.'
@@ -463,7 +433,7 @@ export class EccService {
       description: 'ABAP Editor',
       module: 'ABAP',
       category: 'Development Suite',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=SE38&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=SE38',
       pfcgAuthObject: 'S_DEVELOP',
       descriptionDetail: 'Inspect source code, user-exits, enhancement spots, and standard ABAP executable reports.'
@@ -473,7 +443,7 @@ export class EccService {
       description: 'General Table Display (HANA/ECC)',
       module: 'ABAP',
       category: 'Database Inspector',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=SE16N&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=SE16N',
       pfcgAuthObject: 'S_TABU_DIS',
       descriptionDetail: 'Direct dictionary table browser across VBAK, VBAP, LIKP, LIPS, VBRK, EKKO, EKPO, BKPF, BSEG.'
@@ -483,7 +453,7 @@ export class EccService {
       description: 'User Maintenance',
       module: 'Security',
       category: 'Identity Governance',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=SU01&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=SU01',
       pfcgAuthObject: 'S_USER_GRP',
       descriptionDetail: 'Create, lock, unlock, and manage SAP user credentials, parameter IDs, and license classifications.'
@@ -493,7 +463,7 @@ export class EccService {
       description: 'Role Maintenance & Authorization Profiles',
       module: 'Security',
       category: 'RBAC Authorization',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=PFCG&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=PFCG',
       pfcgAuthObject: 'S_USER_AGR',
       descriptionDetail: 'Configure single, composite roles, authorization objects, auth values, and user comparison generation.'
@@ -503,7 +473,7 @@ export class EccService {
       description: 'Customizing: Execute Project (SAP IMG)',
       module: 'Basis',
       category: 'System Customizing',
-      launchUrl: 'http://s1.myerplabs.com:8085/sap/bc/gui/sap/its/webgui?~transaction=SPRO&sap-client=800',
+      launchUrl: '',
       webguiParam: '~transaction=SPRO',
       pfcgAuthObject: 'S_TABU_DIS',
       descriptionDetail: 'SAP Reference Implementation Guide (IMG) enterprise structure, pricing procedures, and account determination.'
@@ -557,10 +527,11 @@ export class EccService {
   }
 
   public getTransactions(moduleFilter?: string): SapEccTransaction[] {
+    const withLinks = this.transactions.map(t => ({ ...t, launchUrl: this.generateTcodeUrl(t.tcode) }));
     if (!moduleFilter || moduleFilter === 'ALL') {
-      return this.transactions;
+      return withLinks;
     }
-    return this.transactions.filter(t => t.module.toUpperCase() === moduleFilter.toUpperCase());
+    return withLinks.filter(t => t.module.toUpperCase() === moduleFilter.toUpperCase());
   }
 
   // Server-side: the catalogue's T-codes checked against live TSTC, with SAP's own TSTCT texts.
@@ -604,7 +575,7 @@ export class EccService {
 
   public getTransactionByTcode(tcode: string): SapEccTransaction | undefined {
     const clean = tcode.trim().toUpperCase();
-    return this.transactions.find(t => t.tcode.toUpperCase() === clean);
+    return this.getTransactions().find(t => t.tcode.toUpperCase() === clean);
   }
 
   public generateTcodeUrl(tcode: string, client?: string): string {
@@ -674,7 +645,7 @@ export class EccService {
         language: 'EN',
         authorizedModules: ['SD', 'MM', 'FI', 'CO', 'PP', 'PM', 'QM', 'Basis', 'ABAP', 'Security']
       },
-      transactionsCatalog: this.transactions,
+      transactionsCatalog: this.getTransactions(),
       liveDiagnostics: {
         workProcesses,
         recentShortDumps: [
@@ -3415,20 +3386,13 @@ export class EccService {
     recordCount: number,
     latencyMs: number = 32
   ): SapEccAuditTrace {
-    const cfg = this.config || {
-      sysId: 'ECC',
-      client: '800',
-      instanceNo: '85',
-      host: 's1.myerplabs.com',
-      port: 8085,
-      user: 'AI_AGENT'
-    };
+    const cfg = this.config;
     return {
-      eccSystem: cfg.sysId || 'ECC',
-      client: cfg.client || '800',
-      instanceNo: cfg.instanceNo || '85',
-      host: `${cfg.host || 's1.myerplabs.com'}:${cfg.port || 8085}`,
-      user: cfg.user || 'AI_AGENT',
+      eccSystem: cfg.sysId,
+      client: cfg.client,
+      instanceNo: cfg.instanceNo,
+      host: cfg.host ? `${cfg.host}${cfg.port ? `:${cfg.port}` : ''}` : '',
+      user: cfg.user,
       businessObject,
       apiUsed,
       tablesReferenced,

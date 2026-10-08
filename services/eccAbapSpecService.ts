@@ -3,6 +3,7 @@
 import { sapEccTableGateway } from './eccTableGateway';
 import { eccReadAbapSource } from './eccLiveConnector';
 import { toOptionLines } from './eccLiveDataService';
+import { activeEccSystem } from './platform/sapSystems';
 import {
   analyzeSpecSource, groupDumps, parseFlist, SIMPLIFICATION, SUBC_TEXT,
   type AbapSpecFacts, type AbapStandardCandidate, type ApiReleaseInfo, type Dump, type ModernizationLookups, type Unit
@@ -23,7 +24,7 @@ const readIn = (table: string, fields: string[], field: string, values: string[]
 const tryRead = <T,>(fn: () => T, fallback: T): T => { try { return fn(); } catch { return fallback; } };
 const fmtD = (d: string) => /^\d{8}$/.test(d) && d !== '00000000' ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : d;
 const ymd = (d: Date) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-const SYSTEM = () => `SAP ECC system (${process.env.SAP_ECC_SYSID || 'ECC'}, client ${process.env.SAP_ECC_CLIENT || ''})`;
+const SYSTEM = () => { const s = activeEccSystem(); return `SAP ECC system (${s?.sysId || s?.id || ''}, client ${s?.client || ''})`; };
 
 // Main source plus custom includes (INCLUDE statements), read live one by one.
 function readUnits(master: string): Unit[] {

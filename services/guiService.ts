@@ -266,7 +266,7 @@ export const buildGuiScreenCard = (objectType: string, action: 'display' | 'crea
   const activeFiori = activeSapSystem().fiori;
   const isS8h = !!activeFiori;
   const fioriBaseUrl = isS8h ? activeFiori : TENANT_URL;
-  const s8hUser = isS8h ? (sapUser() || 'STUDENT069') : '';
+  const s8hUser = isS8h ? (sapUser() || 'the configured technical user') : '';
 
   if (!map) {
     const webguiBase = isS8h ? activeSapSystem().webgui : '';
@@ -279,7 +279,7 @@ export const buildGuiScreenCard = (objectType: string, action: 'display' | 'crea
       parameters: params,
       verificationPoints: ['Manual object check'],
       notes: isS8h 
-        ? `Live S8H ERP active! Direct routing mapping unavailable for this intent, but you can launch the live WebGUI with user ${s8hUser}.`
+        ? `Live ${activeSapSystem().id} ERP active! Direct routing mapping unavailable for this intent, but you can launch the live WebGUI with user ${s8hUser}.`
         : 'Standard mapping unavailable.',
       mode: 'link'
     };
@@ -300,7 +300,7 @@ export const buildGuiScreenCard = (objectType: string, action: 'display' | 'crea
   }
 
   const customNotes = isS8h
-    ? `Live S8H SAP System Active. Authenticated with User: ${s8hUser} (Client 100). Use T-Code ${map.tCode} in WebGUI fallback.`
+    ? `Live ${activeSapSystem().id} SAP System Active. Authenticated with User: ${s8hUser} (Client ${activeSapSystem().client}). Use T-Code ${map.tCode} in WebGUI fallback.`
     : `Access requires S/4HANA ${map.sapVersion} SSO authorization.`;
 
   return {

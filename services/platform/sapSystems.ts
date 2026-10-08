@@ -30,6 +30,11 @@ export interface SapSystem {
   hanaGuardrails: boolean;
   writeEnabled: boolean;
   language: string;
+  /** ECC: RFC application server (host or SAProuter string), SAP system id, instance number and RFC transport. */
+  host?: string;
+  sysId?: string;
+  instanceNo?: string;
+  connector?: 'soap' | 'rfc-sdk';
 }
 
 export interface PublicSapSystem {
@@ -95,7 +100,11 @@ function systemFromEnv(id: string): SapSystem | null {
     cdsFirst: asBool(k('HANA_CDS_FIRST'), isProductionProfile()),
     hanaGuardrails: asBool(k('HANA_GUARDRAILS'), isProductionProfile()),
     writeEnabled: asBool(k('WRITE_ENABLED'), !isProductionProfile()),
-    language: k('LANGUAGE') || 'EN'
+    language: k('LANGUAGE') || 'EN',
+    host: k('HOST'),
+    sysId: k('SYSID'),
+    instanceNo: k('INSTANCE_NO'),
+    connector: k('CONNECTOR') ? (k('CONNECTOR')!.toLowerCase() === 'soap' ? 'soap' : 'rfc-sdk') : undefined
   };
 }
 
@@ -137,6 +146,14 @@ export function activeSapSystemId(): string {
 
 const EMPTY: SapSystem = { id: '', type: 'S4HANA', description: 'No SAP system configured', url: '', client: '', connectivity: 'direct', auth: 'basic', hanaAccess: 'none', cdsFirst: false, hanaGuardrails: true, writeEnabled: false, language: 'EN' };
 export function activeSapSystem(): SapSystem { return getSapSystem(activeSapSystemId()) || EMPTY; }
+
+/** ECC used for ECC calls: the request's system when it is an ECC, else SAP_DEFAULT_ECC_SYSTEM, else the first ECC. */
+export function activeEccSystem(): SapSystem | undefined {
+  const active = activeSapSystem();
+  if (active.type === 'ECC') return active;
+  const preferred = getSapSystem(env('SAP_DEFAULT_ECC_SYSTEM') || '');
+  return preferred?.type === 'ECC' ? preferred : registry().systems.find(s => s.type === 'ECC');
+}
 
 const gatewayRouted = (s: SapSystem) => s.connectivity !== 'direct' || s.auth === 'apikey' || s.auth === 'oauth2_client_credentials';
 

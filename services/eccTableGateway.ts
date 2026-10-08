@@ -1,6 +1,7 @@
 import { SapEccTableReadResult } from '../types';
 import { sapEccMetadataRepository } from './eccMetadataRepository';
 import { sapProductionSafetyInterceptor } from './eccProductionSafetyInterceptor';
+import { activeEccSystem } from './platform/sapSystems';
 
 export interface TableColumnMetadata {
   fieldName: string;
@@ -4259,7 +4260,7 @@ export class SapEccTableGateway {
     const rawTable = options.table || options.tableName || '';
     const tableName = rawTable.toUpperCase().trim();
     const requestedFields = options.fields || [];
-    const client = options.client || options.sapClient || options.mandt || '800';
+    const client = options.client || options.sapClient || options.mandt || activeEccSystem()?.client || '';
 
     // Normalize filters / options
     let filterLines: string[] = [];
@@ -4298,7 +4299,7 @@ export class SapEccTableGateway {
       whereClause: combinedWhereClause,
       rowCount: rowLimit,
       requestingUser: 'kumbagiri9@gmail.com',
-      technicalSapUser: 'AI_AGENT_RW',
+      technicalSapUser: activeEccSystem()?.user || '',
       client
     });
 

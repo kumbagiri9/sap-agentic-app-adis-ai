@@ -2,6 +2,7 @@
 // (embedded BW metadata/monitoring tables, Universal Journal, logistics documents, analytical CDS annotations)
 // via read-only ADT SQL. Nothing is simulated: empty monitoring tables are reported as such.
 import { executeReadOnlySelect } from './hanaDbIntelligenceService';
+import { activeSapSystem } from './platform/sapSystems';
 
 export type BwIntent =
   | 'CEO' | 'PLANT_BUDGET' | 'PLAN_ACTUAL' | 'PROD_VARIANCE'
@@ -120,7 +121,7 @@ function monitoringSection(inv: Inv): BwSection {
     { area: 'Load requests recorded (InfoProvider request monitor)', table: 'RSMONICDP', value: inv.req.rows.filter(r => r.DP_NR === '000001').length },
     { area: 'Active BW query elements', table: 'RSZCOMPDIR', value: inv.queries }
   ];
-  return { title: 'Embedded BW Monitoring Data (checked live)', columns: cols(['area', 'Area'], ['table', 'Table'], ['value', 'Records']), rows, note: `Read live from the embedded BW tables of S/4HANA (S8H). ${errNote(inv.error)}` };
+  return { title: 'Embedded BW Monitoring Data (checked live)', columns: cols(['area', 'Area'], ['table', 'Table'], ['value', 'Records']), rows, note: `Read live from the embedded BW tables of S/4HANA (${activeSapSystem().id}). ${errNote(inv.error)}` };
 }
 function requestRows(inv: Inv, onlyRed = false) {
   const head = inv.req.rows.filter(r => r.DP_NR === '000001');

@@ -1,6 +1,12 @@
 
 import React, { useState } from 'react';
 import { downloadReportPdf, downloadReportWord } from './liveReportExport';
+import { activeSapSystem, listSapSystems } from '../services/platform/sapSystems';
+
+// Configured S/4HANA system shown on result cards (the browser registry carries no credentials).
+const s4Sys = () => (activeSapSystem().type !== 'ECC' && activeSapSystem().id ? activeSapSystem() : listSapSystems().find(s => s.type !== 'ECC'));
+const s4Id = () => s4Sys()?.id || 'S/4HANA';
+const s4Client = () => s4Sys()?.client || '';
 import { 
   Order, 
   Invoice, 
@@ -2894,7 +2900,7 @@ export const BusinessObject360View: React.FC<{ viewData: any }> = ({ viewData })
       <body>
         <div class="header-title">SAP Live 360° Object Visibility Report</div>
         <p><strong>Target Object ID:</strong> ${docNumber}</p>
-        <p><strong>Generated on live gateway (STUDENT069):</strong> ${new Date().toLocaleString()}</p>
+        <p><strong>Generated on live gateway (${s4Id()}):</strong> ${new Date().toLocaleString()}</p>
         
         ${executiveSummary ? `<div class="summary-box"><strong>Executive Summary:</strong><br>${executiveSummary}</div>` : ''}
 
@@ -2996,7 +3002,7 @@ export const BusinessObject360View: React.FC<{ viewData: any }> = ({ viewData })
         <div class="report-header">
           <div>
             <div class="logo-text">SAP INTEL 360°</div>
-            <div style="font-size: 10px; font-weight: bold; color: #475569; uppercase">connected live s/4hana client 100</div>
+            <div style="font-size: 10px; font-weight: bold; color: #475569; uppercase">connected live s/4hana ${s4Id()} client ${s4Client()}</div>
           </div>
           <div class="report-meta">
             <div>Document Ref: ${docNumber}</div>
@@ -3087,7 +3093,7 @@ export const BusinessObject360View: React.FC<{ viewData: any }> = ({ viewData })
         ` : ''}
 
         <div class="footer">
-          SAP Native AI Orchestrator 360° visibility &bull; Generated securely under student069 profiles &bull; Confidential
+          SAP Native AI Orchestrator 360° visibility &bull; Generated securely from ${s4Id()} &bull; Confidential
         </div>
       </body>
       </html>
@@ -3424,7 +3430,7 @@ export const BusinessObject360View: React.FC<{ viewData: any }> = ({ viewData })
                     </div>
                   ) : (
                     <div className="text-[9.5px] italic text-slate-400 pt-1">
-                      No matching S/4HANA financial postings found for segment ledger balances in S8H system.
+                      No matching S/4HANA financial postings found for segment ledger balances in {s4Id()} system.
                     </div>
                   )}
                 </div>
@@ -3474,7 +3480,7 @@ export const BusinessObject360View: React.FC<{ viewData: any }> = ({ viewData })
                     {attachmentsNotes.map((item: any, idx: number) => (
                       <div key={idx} className="bg-slate-50 p-2 rounded border border-slate-200 text-[10.5px] leading-snug">
                         <div className="flex justify-between items-center text-[8px] uppercase font-bold text-slate-400 border-b border-dashed border-slate-200 pb-1 mb-1">
-                          <span>Created By: {item.author || 'STUDENT069'}</span>
+                          <span>Created By: {item.author || '-'}</span>
                           <span>Timestamp: {item.date || '2026-05-18'}</span>
                         </div>
                         <p className="text-slate-700 italic">"{item.text || item.title}"</p>
@@ -3624,7 +3630,7 @@ export const PurchaseOrderCard: React.FC<{ data: any }> = ({ data }) => (
   <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-sm mb-2 text-[11px] md:text-xs relative overflow-hidden animate-in zoom-in-95 duration-200">
     <div className="flex justify-between items-start mb-3 border-b border-slate-100 pb-2">
       <div>
-        <span className="text-[9px] uppercase tracking-wider font-black text-slate-400 block">S8H Purchase Order</span>
+        <span className="text-[9px] uppercase tracking-wider font-black text-slate-400 block">{s4Id()} Purchase Order</span>
         <div className="font-extrabold text-slate-900 text-sm tracking-tight">PO {data.id} / Item {data.itemNum}</div>
       </div>
       <span className="px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black uppercase tracking-tight shadow-sm">
@@ -3677,7 +3683,7 @@ export const PurchaseOrderCard: React.FC<{ data: any }> = ({ data }) => (
           <AlertTriangle className="w-3.5 h-3.5 mr-1 text-amber-500" /> Active Synchronized System State Backup
         </div>
         <span className="text-[8px] text-slate-500 font-normal leading-tight lowercase first-letter:uppercase">
-          {data.notes || 'S8H proxy route offline; displayed from high-fidelity active ERP synchronized cache.'}
+          {data.notes || `${s4Id()} proxy route offline; displayed from high-fidelity active ERP synchronized cache.`}
         </span>
       </div>
     )}
@@ -3816,7 +3822,7 @@ export const InvoiceCard: React.FC<{ data: any }> = ({ data }) => {
   }
   const deliveryRef = rawDel.startsWith('DEL-') ? rawDel : `DEL-${rawDel}`;
   
-  const createdBy = data.createdBy || 'STUDENT069';
+  const createdBy = data.createdBy || '-';
   const createdDate = data.createdDate || billingDate;
   const shipmentInfo = data.shipmentInfo || 'Shipped via DHL Carrier - Boston Air Hub. tracking number: 8592391039.';
   const paymentStatus = data.paymentStatus || 'Paid / Citibank NA settlement cleared.';
@@ -4131,10 +4137,10 @@ export const InvoiceCard: React.FC<{ data: any }> = ({ data }) => {
       {/* Safety System Notice footer */}
       <div className="mt-3.5 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[8px] text-slate-400">
         <span className="flex items-center gap-1">
-          <ShieldAlert className="w-3 h-3 text-slate-400" /> Authorized operator profile: STUDENT069 (RBAC GRC Active)
+          <ShieldAlert className="w-3 h-3 text-slate-400" /> Authorized operator profile: configured technical user (RBAC GRC Active)
         </span>
         <span>
-          {isLive ? 'Live S8H Gateway Conn' : 'High-fidelity Local SAP State Machine'}
+          {isLive ? `Live ${s4Id()} Gateway Conn` : 'High-fidelity Local SAP State Machine'}
         </span>
       </div>
 
@@ -4146,7 +4152,7 @@ export const DeliveryCard: React.FC<{ data: Delivery & { isLive?: boolean, items
   <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-sm mb-2 text-[11px] md:text-xs relative overflow-hidden animate-in zoom-in-95 duration-200">
     <div className="flex justify-between items-start mb-3 border-b border-slate-100 pb-2">
       <div>
-        <span className="text-[9px] uppercase tracking-wider font-black text-slate-400 block">S8H Outbound Delivery</span>
+        <span className="text-[9px] uppercase tracking-wider font-black text-slate-400 block">{s4Id()} Outbound Delivery</span>
         <div className="font-extrabold text-slate-900 text-sm tracking-tight">Delivery {data.id}</div>
       </div>
       <span className={`px-2.5 py-1 rounded text-[9px] font-black uppercase tracking-tight shadow-sm ${data.status === 'Delivered' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}`}>
@@ -4213,7 +4219,7 @@ export const DeliveryCard: React.FC<{ data: Delivery & { isLive?: boolean, items
       </div>
     ) : (
       <div className="mt-2 pt-2 border-t border-slate-100 text-[8px] font-normal text-slate-400 leading-tight">
-        {data.notes || 'S8H proxy route offline; displayed from high-fidelity active ERP synchronized cache.'}
+        {data.notes || `${s4Id()} proxy route offline; displayed from high-fidelity active ERP synchronized cache.`}
       </div>
     )}
   </div>
@@ -5292,7 +5298,7 @@ export const GuiScreenCard: React.FC<{ data: GuiCardType }> = ({ data }) => {
                 {/* SAP GUI Title window bar */}
                 <div className="bg-gradient-to-r from-[#2A52BE] to-[#1E3B7B] px-3 py-1.5 flex justify-between items-center text-white text-[11px] font-bold">
                   <div className="flex items-center space-x-2">
-                    <span className="bg-white/10 p-0.5 rounded text-[8px] font-mono border border-white/20">Client 100</span>
+                    <span className="bg-white/10 p-0.5 rounded text-[8px] font-mono border border-white/20">Client {s4Client()}</span>
                     <span className="truncate">SAP Easy Access - [{data.title.replace('SAP GUI: ', '')}] ({data.tCode || 'S4_CORE'})</span>
                   </div>
                   {/* Min / Max / Close Window Actions */}
@@ -5434,7 +5440,7 @@ export const GuiScreenCard: React.FC<{ data: GuiCardType }> = ({ data }) => {
                 <div className="bg-[#EDEBF5] border-t border-[#C4C0D9] p-1.5 px-3 flex justify-between items-center text-[10px] text-emerald-800 font-bold font-mono">
                   <div className="flex items-center space-x-2">
                     <span className="w-4 h-4 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-600 text-[8px] shadow-sm shrink-0 border border-emerald-300">✔</span>
-                    <span className="truncate">SUCCESS: {data.title.replace('SAP GUI: ', '')} for target {docNo} verified in Client 100</span>
+                    <span className="truncate">SUCCESS: {data.title.replace('SAP GUI: ', '')} for target {docNo} verified in Client {s4Client()}</span>
                   </div>
                   <div className="hidden sm:flex space-x-3 text-slate-400 select-none font-sans text-[8px]">
                     <span>INS: CAPS</span>

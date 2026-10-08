@@ -8,18 +8,28 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import type { LiveSapTableRead, LiveSapTableReader, TableColumnMetadata } from './eccTableGateway';
 import { nativeEccRfcTableReader } from './eccNativeRfcReader';
+import { activeEccSystem, type SapSystem } from './platform/sapSystems';
 
 type ReadRequest = Parameters<LiveSapTableReader>[0];
 
-export const eccConnector = (): 'soap' | 'rfc-sdk' => (process.env.SAP_ECC_CONNECTOR || '').toLowerCase() === 'soap' ? 'soap' : 'rfc-sdk';
+/** ECC system of the current request (connected-systems registry); throws when none is configured. */
+export function eccSystem(): SapSystem {
+  const s = activeEccSystem();
+  if (!s?.url) throw new Error('[LIVE SAP REQUIRED] No SAP ECC system is configured. Add one in the SAP systems settings (or SAP_ECC_URL, SAP_ECC_CLIENT, SAP_ECC_USER, SAP_ECC_PASSWORD).');
+  return s;
+}
+export const eccHostName = (s: SapSystem | undefined = activeEccSystem()) => s?.url ? s.url.replace(/^https?:\/\//i, '').replace(/:\d+$/, '') : '';
+
+export const eccConnector = (): 'soap' | 'rfc-sdk' => (activeEccSystem()?.connector || (process.env.SAP_ECC_CONNECTOR || '').toLowerCase()) === 'soap' ? 'soap' : 'rfc-sdk';
 
 const BLOCK_MS = Number(process.env.SAP_ECC_LOGON_BLOCK_MINUTES || 10) * 60_000;
 const LOGON_FAILURE = /logon failed|connection status 8|too many failed|name or password|not in validity|logon error|user is locked|password logon no longer possible|RFC_LOGON_FAILURE|HTTP 401/i;
 const breaker = new Map<string, { until: number; reason: string }>();
 
 const credentialKey = () => {
-  const pwd = crypto.createHash('sha256').update(process.env.SAP_ECC_PASSWORD || '').digest('hex').slice(0, 12);
-  return `${eccConnector()}|${process.env.SAP_ECC_USER || ''}|${process.env.SAP_ECC_CLIENT || ''}|${pwd}`;
+  const s = activeEccSystem();
+  const pwd = crypto.createHash('sha256').update(s?.password || '').digest('hex').slice(0, 12);
+  return `${eccConnector()}|${s?.id || ''}|${s?.url || ''}|${s?.user || ''}|${s?.client || ''}|${pwd}`;
 };
 
 /** Current logon-protection state for the configured ECC credentials. */
@@ -51,13 +61,13 @@ const items = (xml: string, table: string) => (xml.match(new RegExp(`<${table}>(
 const tag = (item: string, name: string) => { const m = item.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>|<${name}/>`)); return m ? xmlDecode(m[1] || '') : ''; };
 
 function soapCall(functionName: string, bodyXml: string): string {
-  const base = (process.env.SAP_ECC_URL || '').replace(/\/+$/, '');
-  if (!base) throw new Error('[LIVE SAP REQUIRED] SAP_ECC_URL is not configured for the SOAP-RFC connector.');
-  const client = process.env.SAP_ECC_CLIENT || '';
+  const sys = eccSystem();
+  const base = sys.url.replace(/\/+$/, '');
+  const client = sys.client || '';
   const envelope = `<?xml version="1.0" encoding="utf-8"?><SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/"><SOAP-ENV:Body><rfc:${functionName} xmlns:rfc="urn:sap-com:document:sap:rfc:functions">${bodyXml}</rfc:${functionName}></SOAP-ENV:Body></SOAP-ENV:Envelope>`;
   const payload = {
-    url: `${base}/sap/bc/soap/rfc?sap-client=${encodeURIComponent(client)}&sap-language=${encodeURIComponent(process.env.SAP_ECC_LANGUAGE || 'EN')}`,
-    headers: { Authorization: 'Basic ' + Buffer.from(`${process.env.SAP_ECC_USER || ''}:${process.env.SAP_ECC_PASSWORD || ''}`).toString('base64'), 'Content-Type': 'text/xml; charset=utf-8', SOAPAction: `urn:sap-com:document:sap:rfc:functions:${functionName}` },
+    url: `${base}/sap/bc/soap/rfc?sap-client=${encodeURIComponent(client)}&sap-language=${encodeURIComponent(sys.language || 'EN')}`,
+    headers: { Authorization: 'Basic ' + Buffer.from(`${sys.user || ''}:${sys.password || ''}`).toString('base64'), 'Content-Type': 'text/xml; charset=utf-8', SOAPAction: `urn:sap-com:document:sap:rfc:functions:${functionName}` },
     body: envelope,
     timeoutMs: 60_000
   };
@@ -92,7 +102,7 @@ export const soapEccRfcTableReader: LiveSapTableReader = request => {
     const wa = tag(it, 'WA');
     return Object.fromEntries(meta.map(f => [f.fieldName, wa.substr(f.offset, f.length).trim()]));
   });
-  return { rows, fields: meta, executionLatencyMs: Date.now() - startedAt, eccHost: process.env.SAP_ECC_HOST || '' } satisfies LiveSapTableRead;
+  return { rows, fields: meta, executionLatencyMs: Date.now() - startedAt, eccHost: eccHostName() } satisfies LiveSapTableRead;
 };
 
 /** Live ABAP source of a program/include via RPY_PROGRAM_READ (ECC has no ADT); null when the object has no source. */
@@ -118,7 +128,8 @@ const fittingFieldsCache = new Map<string, string[]>();
 // RFC_READ_TABLE rows are limited to 512 characters: the table's own DD03L fields, in table order, up to that width.
 function fieldsFittingRowBuffer(table: string, client: string, transport: LiveSapTableReader): string[] {
   const t = table.toUpperCase();
-  const cached = fittingFieldsCache.get(t);
+  const cacheKey = `${activeEccSystem()?.id || ''}|${t}`;
+  const cached = fittingFieldsCache.get(cacheKey);
   if (cached) return cached;
   const dd = transport({ table: 'DD03L', fields: ['FIELDNAME', 'DATATYPE', 'LENG', 'POSITION'], options: [`TABNAME = '${t.replace(/'/g, "''")}' AND AS4LOCAL = 'A'`], rowCount: 999, rowSkip: 0, client } as ReadRequest);
   const extra: Record<string, number> = { CURR: 4, QUAN: 4, DEC: 4, INT1: 3, INT2: 3, INT4: 3, FLTP: 10, PREC: 4 };
@@ -132,7 +143,7 @@ function fieldsFittingRowBuffer(table: string, client: string, transport: LiveSa
     if (width + w > 500) break;
     width += w; out.push(name);
   }
-  if (out.length) fittingFieldsCache.set(t, out);
+  if (out.length) fittingFieldsCache.set(cacheKey, out);
   return out;
 }
 
@@ -163,8 +174,9 @@ function tracedRetry(request: ReadRequest, transport: LiveSapTableReader): { rea
 export const eccLiveTableReader: LiveSapTableReader = request => {
   const state = eccLogonState();
   if (state.blocked) {
-    throw new Error(`[LIVE SAP REQUIRED] ECC logon is currently failing (${state.reason}). To avoid locking SAP user ${process.env.SAP_ECC_USER || ''}, no new logon is attempted until ${state.until} or until the ECC credentials change.`);
+    throw new Error(`[LIVE SAP REQUIRED] ECC logon is currently failing (${state.reason}). To avoid locking SAP user ${activeEccSystem()?.user || ''}, no new logon is attempted until ${state.until} or until the ECC credentials change.`);
   }
+  eccSystem();
   const transport = eccConnector() === 'soap' ? soapEccRfcTableReader : nativeEccRfcTableReader;
   const key = credentialKey();
   const read = (req: ReadRequest) => {
@@ -202,11 +214,14 @@ export const eccLiveTableReader: LiveSapTableReader = request => {
   }
 };
 
-let systemInfoCache: { at: number; info: Record<string, string> } | null = null;
+const systemInfoCache = new Map<string, { at: number; info: Record<string, string> }>();
 /** Live ECC identity from the public RFC_SYSTEM_INFO endpoint (/sap/public/info); needs no logon. */
 export async function eccLiveSystemInfo(): Promise<Record<string, string> | null> {
-  if (systemInfoCache && Date.now() - systemInfoCache.at < 600_000) return systemInfoCache.info;
-  const base = (process.env.SAP_ECC_URL || `http://${process.env.SAP_ECC_HOST}:${process.env.SAP_ECC_PORT}`).replace(/\/+$/, '');
+  const sys = activeEccSystem();
+  if (!sys?.url) return null;
+  const hit = systemInfoCache.get(sys.id);
+  if (hit && Date.now() - hit.at < 600_000) return hit.info;
+  const base = sys.url.replace(/\/+$/, '');
   try {
     const res = await fetch(`${base}/sap/public/info`, { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) return null;
@@ -214,7 +229,7 @@ export async function eccLiveSystemInfo(): Promise<Record<string, string> | null
     const info: Record<string, string> = {};
     for (const m of xml.matchAll(/<(RFC[A-Z0-9_]+)>([^<]*)<\/\1>/g)) info[m[1]] = m[2].trim();
     if (!info.RFCSYSID) return null;
-    systemInfoCache = { at: Date.now(), info };
+    systemInfoCache.set(sys.id, { at: Date.now(), info });
     return info;
   } catch {
     return null;
@@ -229,8 +244,9 @@ export function testEccLogon(): { ok: boolean; message: string; connector: strin
   lastAdminTest = Date.now();
   breaker.delete(credentialKey());
   try {
-    const r = eccLiveTableReader({ table: 'T000', fields: ['MANDT', 'MTEXT'], options: [], rowCount: 10, rowSkip: 0, client: process.env.SAP_ECC_CLIENT || '' });
-    return { ok: true, connector, message: `Logged on to ECC as ${process.env.SAP_ECC_USER} (client ${process.env.SAP_ECC_CLIENT}) via ${connector === 'soap' ? 'SOAP-RFC' : 'SAP GUI RFC'} and read table T000 (${r.rows.length} clients) in ${r.executionLatencyMs} ms.`, rows: r.rows };
+    const sys = eccSystem();
+    const r = eccLiveTableReader({ table: 'T000', fields: ['MANDT', 'MTEXT'], options: [], rowCount: 10, rowSkip: 0, client: sys.client || '' });
+    return { ok: true, connector, message: `Logged on to ECC ${sys.id} as ${sys.user} (client ${sys.client}) via ${connector === 'soap' ? 'SOAP-RFC' : 'SAP GUI RFC'} and read table T000 (${r.rows.length} clients) in ${r.executionLatencyMs} ms.`, rows: r.rows };
   } catch (e: any) {
     return { ok: false, connector, message: String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '') };
   }

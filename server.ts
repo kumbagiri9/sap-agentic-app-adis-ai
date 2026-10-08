@@ -13,7 +13,7 @@ import { sapGatewayHandler } from "./services/platform/sapGateway";
 import { registerSystemRoutes } from "./services/platform/systemsApi";
 import { registerAdminRoutes } from "./services/platform/adminApi";
 import { applySettingsToEnv } from "./services/platform/appSettings";
-import { activeSapSystem, sapOrigin, sapClient, sapBasicAuth, sapHostLabel, getSapSystem, defaultSapSystemId, isProductionProfile, listSapSystems } from "./services/platform/sapSystems";
+import { activeSapSystem, activeEccSystem, sapOrigin, sapClient, sapBasicAuth, sapHostLabel, getSapSystem, defaultSapSystemId, isProductionProfile, listSapSystems } from "./services/platform/sapSystems";
 
 async function startServer() {
   // Try to load any local env variables from .env if running standalone/dev mode
@@ -113,21 +113,24 @@ async function startServer() {
     })
   );
 
-  // SAP ECC (Instance 85 on s1.myerplabs.com) reverse proxy with AI_AGENT RFC credentials
-  const eccHost = process.env.SAP_ECC_HOST || 's1.myerplabs.com';
-  const eccPort = process.env.SAP_ECC_PORT || '8085';
-  const eccUser = process.env.SAP_ECC_USER || 'AI_AGENT';
-  const eccPwd = process.env.SAP_ECC_PASSWORD || '';
-  const eccBasicAuth = 'Basic ' + Buffer.from(`${eccUser}:${eccPwd}`).toString('base64');
+  // SAP ECC reverse proxy: the ECC named in x-sap-system, otherwise the default ECC of the registry.
+  const eccForRequest = (req: any) => {
+    const named = getSapSystem(String(req.headers['x-sap-system'] || ''));
+    return named?.type === 'ECC' ? named : activeEccSystem();
+  };
 
   app.use(
     '/api/sap-ecc-proxy',
     createProxyMiddleware({
-      target: `http://${eccHost}:${eccPort}`,
+      target: activeEccSystem()?.url || 'http://127.0.0.1',
+      router: (req) => eccForRequest(req)?.url || 'http://127.0.0.1',
       changeOrigin: true,
       secure: false,
-      headers: {
-        'Authorization': eccBasicAuth
+      on: {
+        proxyReq: (proxyReq, req) => {
+          const s = eccForRequest(req);
+          if (s) proxyReq.setHeader('Authorization', 'Basic ' + Buffer.from(`${s.user || ''}:${s.password || ''}`).toString('base64'));
+        }
       },
       pathRewrite: { '^/api/sap-ecc-proxy': '' },
     })
@@ -176,7 +179,7 @@ async function startServer() {
       console.log('[AUDIT LOG]', JSON.stringify(auditEntry));
       let provenance = null;
       try {
-        provenance = buildAnswerProvenance(typeof query === 'string' ? query : '', response, Date.now() - startedAt, isSimulatedTool);
+        provenance = buildAnswerProvenance(typeof query === 'string' ? query : '', response, Date.now() - startedAt, isSimulatedTool, backendTarget);
       } catch (provErr) {
         console.error('[ANSWER PROVENANCE ERROR]', provErr);
       }
@@ -398,9 +401,8 @@ async function startServer() {
     } : { release: '', database: '', kernelRelease: '', operatingSystem: '', isLive: false };
     res.json({
       ...status, ...live,
-      host: process.env.SAP_ECC_HOST || status.host, port: process.env.SAP_ECC_PORT || status.port,
-      client: process.env.SAP_ECC_CLIENT || status.client, user: process.env.SAP_ECC_USER || '',
-      instanceNo: process.env.SAP_ECC_INSTANCE_NO || (info?.RFCDEST?.match(/_(\d{2})$/) || [])[1] || status.instanceNo,
+      host: status.host, port: status.port, client: status.client, user: status.user || '',
+      instanceNo: status.instanceNo || (info?.RFCDEST?.match(/_(\d{2})$/) || [])[1] || '',
       pingLatencyMs: undefined, activeSessionsCount: undefined, workProcessesTotal: undefined, workProcessesActive: undefined, workProcessesIdle: undefined, queueDepth: undefined
     });
   });
@@ -486,7 +488,7 @@ async function startServer() {
   app.get("/api/ecc/sd/sales-order/:orderId", (req, res) => {
     const order = eccService.getSalesOrderDetail(req.params.orderId);
     if (!order) {
-      return res.status(404).json({ error: `Sales Order ${req.params.orderId} not found in SAP ECC Client 800` });
+      return res.status(404).json({ error: `Sales Order ${req.params.orderId} not found in SAP ECC (${eccService.config.sysId}, Client ${eccService.config.client})` });
     }
     res.json(order);
   });
@@ -502,7 +504,7 @@ async function startServer() {
   app.get("/api/ecc/sd/delivery/:deliveryNo", (req, res) => {
     const delivery = eccService.getDeliveryDetail(req.params.deliveryNo);
     if (!delivery) {
-      return res.status(404).json({ error: `Outbound Delivery ${req.params.deliveryNo} not found in SAP ECC Client 800` });
+      return res.status(404).json({ error: `Outbound Delivery ${req.params.deliveryNo} not found in SAP ECC (${eccService.config.sysId}, Client ${eccService.config.client})` });
     }
     res.json(delivery);
   });
@@ -517,7 +519,7 @@ async function startServer() {
   app.get("/api/ecc/sd/billing-doc/:docNo", (req, res) => {
     const doc = eccService.getBillingDocumentDetail(req.params.docNo);
     if (!doc) {
-      return res.status(404).json({ error: `Billing Document ${req.params.docNo} not found in SAP ECC Client 800` });
+      return res.status(404).json({ error: `Billing Document ${req.params.docNo} not found in SAP ECC (${eccService.config.sysId}, Client ${eccService.config.client})` });
     }
     res.json(doc);
   });
@@ -525,7 +527,7 @@ async function startServer() {
   app.get("/api/ecc/sd/customer/:customerNo", (req, res) => {
     const customer = eccService.getCustomerMaster(req.params.customerNo);
     if (!customer) {
-      return res.status(404).json({ error: `Customer ${req.params.customerNo} not found in SAP ECC Client 800` });
+      return res.status(404).json({ error: `Customer ${req.params.customerNo} not found in SAP ECC (${eccService.config.sysId}, Client ${eccService.config.client})` });
     }
     res.json(customer);
   });

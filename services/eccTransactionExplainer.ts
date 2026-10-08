@@ -21,6 +21,7 @@ import {
   SapBapiReturnMessage
 } from '../types';
 import { sapProductionSafetyInterceptor } from './eccProductionSafetyInterceptor';
+import { activeEccSystem, sapHostLabel } from './platform/sapSystems';
 
 export interface ExplainTransactionOptions {
   actionPerformed: string;
@@ -62,10 +63,11 @@ export class SapTransactionExplainer {
   public explainTransaction(options: ExplainTransactionOptions): SapTransactionExplanation {
     const currentConfig = sapProductionSafetyInterceptor.getPolicyConfig();
     const env: SapEnvironment = options.environment || currentConfig.environment || 'PRD';
-    const client = options.client || '800';
-    const user = options.executingUser || options.user || 'AI_AGENT_RW';
-    const sysId = options.systemId || options.sapSystemId || 'PRD-ECC6';
-    const sysHost = options.systemHost || 's1.myerplabs.com:8085';
+    const ecc = activeEccSystem();
+    const client = options.client || ecc?.client || '';
+    const user = options.executingUser || options.user || ecc?.user || '';
+    const sysId = options.systemId || options.sapSystemId || ecc?.sysId || ecc?.id || '';
+    const sysHost = options.systemHost || (ecc ? sapHostLabel(ecc) : '');
     const docNumber = options.documentNumber || options.sapObjectDocumentNumber || 'N/A';
     const objType = options.objectType || (options.bapiName ? 'BAPI_OBJECT' : 'TRANSACTIONAL_RECORD');
 

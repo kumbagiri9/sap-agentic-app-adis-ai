@@ -3,6 +3,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getSecret } from './secretStore';
+import { loadSapSystems } from './sapSystemsConfig';
 
 export type LlmProvider = 'gemini' | 'azure-openai' | 'openai-compatible';
 
@@ -58,6 +59,8 @@ export function saveAppSettings(next: Partial<AppSettings>): AppSettings {
   fs.writeFileSync(file(), JSON.stringify(merged, null, 2), 'utf-8');
   cache = merged;
   applySettingsToEnv();
+  // ECC/S4 connections are read from the system registry, which is built from these environment values.
+  loadSapSystems();
   return merged;
 }
 

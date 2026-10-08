@@ -1,5 +1,11 @@
 import React, { useState } from 'react';
 import { AlertTriangle, RefreshCw, ChevronDown, ChevronUp, Terminal, Activity, HelpCircle, ShieldCheck } from 'lucide-react';
+import { listSapSystems, sapHostLabel } from '../services/platform/sapSystems';
+
+const systemLabel = (type: 'ECC' | 'S4') => {
+  const s = listSapSystems().find(x => (type === 'ECC') === (x.type === 'ECC'));
+  return s ? `${s.id}, Client ${s.client}` : 'not configured';
+};
 
 interface LiveSapUnavailableCardProps {
   onRetry: () => void;
@@ -20,10 +26,12 @@ function sanitizeTechnicalLogs(errStr?: string): string {
   // Mask IP addresses
   clean = clean.replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g, '[MASKED_IP]');
   
-  // Mask domains containing mmc-s4sap11 or 1stbasis
+  // Mask the configured SAP hosts
+  for (const s of listSapSystems()) {
+    const host = sapHostLabel(s).replace(/:\d+$/, '');
+    if (host) clean = clean.split(host).join('[MASKED_GATEWAY_HOST]');
+  }
   clean = clean.replace(/[a-zA-Z0-9.-]+\.mmc\.[a-zA-Z0-9.-]+/gi, '[MASKED_GATEWAY_HOST]');
-  clean = clean.replace(/1stbasis\.com/gi, '[MASKED_DOMAIN]');
-  clean = clean.replace(/mmc-s4sap11/gi, '[MASKED_SERVER_ID]');
   
   // Mask credentials and user references
   clean = clean.replace(/STUDENT\d+/gi, '[MASKED_USER]');
@@ -65,26 +73,24 @@ export const LiveSapUnavailableCard: React.FC<LiveSapUnavailableCardProps> = ({
 
   const isEcc = backendTarget === 'ECC' ||
                 (rawError || '').toLowerCase().includes('ecc') || 
-                (rawError || '').toLowerCase().includes('s1.myerplabs.com') ||
-                (rawError || '').toLowerCase().includes('8085') ||
                 (rawError || '').includes('[LIVE_ECC_UNAVAILABLE]');
 
-  const systemName = isEcc ? 'SAP ECC 6.0' : 'SAP S/4HANA';
+  const systemName = isEcc ? 'SAP ECC' : 'SAP S/4HANA';
   const gatewayBadge = isAuthorizationFailure
     ? 'Live data service: Authorization required'
-    : isEcc ? 'ECC Instance 85 (Port 8085): Connection Timeout' : 'S8H Live Gateway: Down (Timeout)';
+    : isEcc ? `ECC (${systemLabel('ECC')}): Connection Timeout` : `S/4HANA (${systemLabel('S4')}) Live Gateway: Down (Timeout)`;
   const laymanExplanation = isAuthorizationFailure
     ? `The ${systemName} host is reachable, but the configured technical user is not authorized to call the live table-read service. No records were returned or substituted. A Basis administrator must activate and authorize the approved RFC_READ_TABLE integration before this request can run.`
     : isEcc 
-    ? "The platform attempted to contact the SAP ECC 6.0 ERP instance (Host: s1.myerplabs.com:8085 / Client 800) under technical user AI_AGENT_RW to execute live RFC/BAPI/DDIC transactions. However, the connection gateway did not receive a response within our safety threshold. This is usually a temporary network communication gap rather than a failure of your ECC system."
-    : "The platform attempted to contact the central S/4HANA enterprise resource ledger (Client 100 on 172.21.72.3) to read real-time stock inventories and business orders. However, the connection gateway did not receive a response within our safety threshold. This is usually a temporary communication gap rather than an actual failure of your enterprise system.";
+    ? `The platform attempted to contact the SAP ECC system (${systemLabel('ECC')}) under its configured technical user to execute live RFC/BAPI/DDIC transactions. However, the connection gateway did not receive a response within our safety threshold. This is usually a temporary network communication gap rather than a failure of your ECC system.`
+    : `The platform attempted to contact the S/4HANA system (${systemLabel('S4')}) to read real-time stock inventories and business orders. However, the connection gateway did not receive a response within our safety threshold. This is usually a temporary communication gap rather than an actual failure of your enterprise system.`;
   
   const middlewareReason = isEcc
-    ? "Minor network latency in the secure RFC / SOAP middleware pipeline connecting to SAP ECC 6.0."
+    ? "Minor network latency in the secure RFC / SOAP middleware pipeline connecting to SAP ECC."
     : "Minor congestion in the secure middleware pipeline connecting cloud routers to S/4HANA.";
 
   const refreshExplanation = isEcc
-    ? "Simply hit the retry action below to dispatch a clean, refreshed inquiry to the SAP ECC 6.0 (Client 800) instance."
+    ? `Simply hit the retry action below to dispatch a clean, refreshed inquiry to the SAP ECC (${systemLabel('ECC')}) instance.`
     : "Simply hit the retry action below to dispatch a clean, refreshed inquiry to the secure SAP S/4HANA router pathway.";
 
   return (
@@ -149,7 +155,7 @@ export const LiveSapUnavailableCard: React.FC<LiveSapUnavailableCardProps> = ({
               <span>{isAccountLockedFailure
                 ? <><strong>Account Validity Window</strong>: The technical user account's valid-from/valid-to date range has lapsed, or the account has been locked after failed logon attempts.</>
                 : isAuthorizationFailure
-                ? <><strong>Service Binding</strong>: Activate an approved RFC_READ_TABLE SOAP binding in SICF/SOAMANAGER for client 800.</>
+                ? <><strong>Service Binding</strong>: Activate an approved RFC_READ_TABLE SOAP binding in SICF/SOAMANAGER for client {listSapSystems().find(s => s.type === 'ECC')?.client || '-'}.</>
                 : <><strong>Temporary Interruption</strong>: {middlewareReason}</>}</span>
             </li>
             <li className="flex items-start space-x-2.5 text-xs text-slate-600 leading-relaxed">

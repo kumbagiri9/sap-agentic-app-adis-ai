@@ -1,5 +1,21 @@
 import { spawnSync } from 'child_process';
 import path from 'path';
+import { activeEccSystem } from './platform/sapSystems';
+
+// Logon data of the selected ECC system for the Python bridge (it reads SAP_ECC_* from its environment).
+function bridgeEnv(): NodeJS.ProcessEnv {
+  const s = activeEccSystem();
+  if (!s) return process.env;
+  const set = (v: string | undefined) => v || undefined;
+  return {
+    ...process.env,
+    ...Object.fromEntries(Object.entries({
+      SAP_ECC_HOST: set(s.host) || set(s.url.replace(/^https?:\/\//i, '').replace(/:\d+$/, '')),
+      SAP_ECC_INSTANCE_NO: set(s.instanceNo), SAP_ECC_SYSID: set(s.sysId), SAP_ECC_CLIENT: set(s.client),
+      SAP_ECC_USER: set(s.user), SAP_ECC_PASSWORD: set(s.password), SAP_ECC_LANGUAGE: set(s.language)
+    }).filter(([, v]) => v !== undefined))
+  };
+}
 
 export interface BridgeInvocation {
   ok: boolean;
@@ -23,6 +39,7 @@ function sleepSync(ms: number): void {
 export function runSapEccRfcBridge(payload: Record<string, unknown>, attempts = 8): BridgeInvocation {
   const python = process.env.SAP_ECC_PYTHON || 'python';
   const bridgePath = path.resolve(process.cwd(), 'services', 'sap_ecc_rfc_bridge.py');
+  const env = bridgeEnv();
 
   let lastResponse: BridgeInvocation | undefined;
   let lastFailureDetail = '';
@@ -35,7 +52,7 @@ export function runSapEccRfcBridge(payload: Record<string, unknown>, attempts = 
     const execution = spawnSync(python, [bridgePath], {
       input: JSON.stringify(payload),
       encoding: 'utf8',
-      env: process.env,
+      env,
       timeout: 180_000,
       maxBuffer: 256 * 1024 * 1024,
       windowsHide: true

@@ -1,4 +1,5 @@
 import { LIVE_INTENT_CATALOG, type LiveModule } from './liveIntentCatalog';
+import { activeEccSystem, activeSapSystem, listSapSystems } from './platform/sapSystems';
 
 export type AnswerKind = 'live' | 'system' | 'knowledge' | 'not_available' | 'error' | 'demo';
 
@@ -76,12 +77,14 @@ function pickSuggestions(modules: LiveModule[], query: string): string[] {
 }
 
 // Plain-language "where did this answer come from" summary, built only from what the request actually returned.
-export function buildAnswerProvenance(query: string, result: Result, durationMs: number, isSimulatedTool: (name?: string) => boolean): AnswerProvenance {
+export function buildAnswerProvenance(query: string, result: Result, durationMs: number, isSimulatedTool: (name?: string) => boolean, backendTarget?: string): AnswerProvenance {
   const results = Array.isArray(result?.toolResults) ? result.toolResults : [];
   const text = String(result?.text || '');
   const base = { answeredAt: new Date().toISOString(), durationMs, sources: [] as string[], suggestions: [] as string[] };
-  const ecc = results.some(isEcc) || /\bin ecc\b|\bfrom ecc\b|\becc\b.*client 800/i.test(query);
-  const system = ecc ? 'SAP ECC 6.0 (client 800)' : 'SAP S/4HANA (client 100)';
+  const eccSys = activeEccSystem();
+  const s4Sys = activeSapSystem().type !== 'ECC' && activeSapSystem().id ? activeSapSystem() : listSapSystems().find(s => s.type !== 'ECC');
+  const ecc = backendTarget === 'ECC' || results.some(isEcc) || /\bin ecc\b|\bfrom ecc\b/i.test(query) || (!!eccSys?.client && new RegExp(`\\becc\\b.*client ${eccSys.client}`, 'i').test(query));
+  const system = ecc ? `SAP ECC (${eccSys?.sysId || eccSys?.id || ''}, client ${eccSys?.client || ''})` : `SAP S/4HANA (${s4Sys?.id || ''}, client ${s4Sys?.client || ''})`;
   const modules = [...new Set(results.map(r => MODULE_BY_TOOL[r?.toolName]).filter(Boolean))] as LiveModule[];
   const sources = [...new Set(results.map(r => r?.data?.reportTitle || r?.data?.service || r?.toolName).filter(Boolean).map(String))].slice(0, 8);
 

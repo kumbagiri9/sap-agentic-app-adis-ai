@@ -2,6 +2,7 @@
 // SoD and critical-authorization checks evaluate the real role authorizations (AGR_1251/AGR_USERS/UST04);
 // the rule definitions below are documented SAP best-practice rule sets, the results are computed live.
 import { executeReadOnlySelect } from './hanaDbIntelligenceService';
+import { activeSapSystem } from './platform/sapSystems';
 
 export type SecurityIntent =
   | 'ACTIVE_USERS' | 'DORMANT_USERS' | 'USERS_CREATED' | 'PWD_EXPIRED' | 'TERMINATED_ACCESS' | 'MULTI_DIALOG' | 'TECH_INTERACTIVE'
@@ -272,7 +273,7 @@ export async function buildSecurityLiveReport(intent: SecurityIntent, query: str
       const us = await loadUsers();
       const act = us.list.filter(u => isActive(u, today));
       const byType = new Map<string, number>(); act.forEach(u => byType.set(u.typeText, (byType.get(u.typeText) || 0) + 1));
-      const sys = n.includes('prd') || n.includes('production') ? ' The connected system is S8H client 100 (client role: demo/test, not a PRD system); these are its users.' : '';
+      const sys = n.includes('prd') || n.includes('production') ? ` The connected system is ${activeSapSystem().id} client ${activeSapSystem().client} (client role: demo/test, not a PRD system); these are its users.` : '';
       return {
         text: `${act.length} of ${us.list.length} users are active (not locked and within their validity period): ${[...byType.entries()].map(([t, c]) => `${c} ${t}`).join(', ')}. ${act.filter(u => u.lastLogon >= addDays(today, -30)).length} of them logged on in the last 30 days.${sys}`,
         sections: [{ title: 'Active Users (USR02)', summaryStats: [{ label: 'Active users', value: String(act.length) }, { label: 'All users', value: String(us.list.length) }, ...[...byType.entries()].map(([t, c]) => ({ label: t, value: String(c) }))], columns: USER_COLS, rows: act.sort((a, b) => b.lastLogon.localeCompare(a.lastLogon)).map(userRow), note: `Active = lock flag 0 and today within valid-from/valid-to. ${errNote(us.error)}` }],
@@ -376,7 +377,7 @@ export async function buildSecurityLiveReport(intent: SecurityIntent, query: str
         const u = us.list.find(x => x.name === realName);
         if (!u) {
           const similar = us.list.filter(x => realName && x.name.includes(realName)).map(x => x.name);
-          return { text: `User ${realName || '(none given)'} does not exist in the connected system (S8H client 100), so it has no roles.${similar.length ? ` Similar user IDs: ${similar.join(', ')}.` : ''} Name an existing user ID to see its roles.`, sections: [{ title: `User Lookup — ${realName}`, columns: cols(['check', 'Check'], ['result', 'Result']), rows: [{ check: `USR02 entry for ${realName}`, result: 'Not found' }, { check: 'Users checked', result: String(us.list.length) }, { check: 'Similar user IDs', result: similar.join(', ') || 'None' }] }], assess: false };
+          return { text: `User ${realName || '(none given)'} does not exist in the connected system (${activeSapSystem().id} client ${activeSapSystem().client}), so it has no roles.${similar.length ? ` Similar user IDs: ${similar.join(', ')}.` : ''} Name an existing user ID to see its roles.`, sections: [{ title: `User Lookup — ${realName}`, columns: cols(['check', 'Check'], ['result', 'Result']), rows: [{ check: `USR02 entry for ${realName}`, result: 'Not found' }, { check: 'Users checked', result: String(us.list.length) }, { check: 'Similar user IDs', result: similar.join(', ') || 'None' }] }], assess: false };
         }
         const mine = as.list.filter(a => a.user === u.name);
         const rows = mine.map(a => ({ role: a.role, description: text(a.role), kind: composites.has(a.role) ? 'Composite role' : a.viaComposite ? 'Single role (from composite)' : 'Single role', from: fmtD(a.from), to: fmtD(a.to), status: assignActive(a, today) ? 'Active' : 'Expired' })).filter(r => intent === 'USER_ROLES' || r.kind === 'Composite role');
@@ -449,7 +450,7 @@ export async function buildSecurityLiveReport(intent: SecurityIntent, query: str
       const clientCat = cl.rows.find(x => x.MANDT === '100')?.CCCATEGORY || '';
       const clientRole = cat[clientCat] || clientCat || 'unknown';
       if (intent === 'ROLE_CHANGES_PROD') return {
-        text: `The connected client 100 is classified as "${clientRole}"${clientCat === 'P' ? '' : ' (not a production client)'}. In the last 90 days ${rows.length} roles were changed here and ${direct.length} of those changes were made directly in this system without being recorded in a transport request: ${direct.slice(0, 6).map(d => `${d.role} (${d.changedOn}, ${d.changedBy})`).join('; ') || 'none'}.`,
+        text: `The connected client ${activeSapSystem().client} is classified as "${clientRole}"${clientCat === 'P' ? '' : ' (not a production client)'}. In the last 90 days ${rows.length} roles were changed here and ${direct.length} of those changes were made directly in this system without being recorded in a transport request: ${direct.slice(0, 6).map(d => `${d.role} (${d.changedOn}, ${d.changedBy})`).join('; ') || 'none'}.`,
         sections: [{ title: 'Role Changes Made Directly in the System (no transport)', summaryStats: [{ label: 'Roles changed (90d)', value: String(rows.length) }, { label: 'Changed without transport', value: String(direct.length) }, { label: 'Client role', value: clientRole }], columns: cols(['role', 'Role'], ['changedBy', 'Changed By'], ['changedOn', 'Changed On'], ['users', 'Active Users'], ['transport', 'Transport']), rows: direct, note: 'AGR_DEFINE change stamps compared with transport entries (E071 object ACGR, E070 date on/after the change); client role from T000.' }],
         assess: false
       };

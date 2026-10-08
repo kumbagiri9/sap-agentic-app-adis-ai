@@ -1,5 +1,6 @@
 import type { LiveSapTableRead, LiveSapTableReader, TableColumnMetadata } from './eccTableGateway';
 import { runSapEccRfcBridge } from './eccRfcBridgeRunner';
+import { activeEccSystem } from './platform/sapSystems';
 
 interface BridgeField {
   fieldName: string;
@@ -36,6 +37,6 @@ export const nativeEccRfcTableReader: LiveSapTableReader = request => {
     rows: result.rows,
     fields: result.fields.map(toColumnMetadata),
     executionLatencyMs: Date.now() - startedAt,
-    eccHost: process.env.SAP_ECC_HOST || ''
+    eccHost: activeEccSystem()?.host || activeEccSystem()?.url.replace(/^https?:\/\//i, '').replace(/:\d+$/, '') || ''
   } satisfies LiveSapTableRead;
 };

@@ -720,7 +720,7 @@ const App: React.FC = () => {
       
       const isSapLink = 
         href.includes('s4hana.ondemand.com') || 
-        href.includes('1stbasis.com') || 
+        listSapSystems().some(s => !!s.url && href.startsWith(s.url)) || 
         href.includes('sap/bc/gui') || 
         href.includes('FioriLaunchpad') ||
         href.includes('sap/bc/ui') ||
@@ -741,7 +741,7 @@ const App: React.FC = () => {
         currentEl.innerText.toLowerCase().includes('webgui') ||
         currentEl.innerText.toLowerCase().includes('launchpad') ||
         currentEl.innerText.toLowerCase().includes('open gateway directly') ||
-        currentEl.innerText.toLowerCase().includes('s8h');
+        listSapSystems().some(s => s.type !== 'ECC' && currentEl.innerText.toLowerCase().includes(s.id.toLowerCase()));
 
       if (isSapLink) {
         if (isBypassedLink) {
@@ -2093,12 +2093,15 @@ const App: React.FC = () => {
               </div>
             </div>
             
-            {/* SAP S8H Live System Panel */}
+            {/* SAP S/4HANA Live System Panel (configured system; no credentials in the browser) */}
+            {(() => {
+              const s4 = (activeSapSystem().type !== 'ECC' && activeSapSystem().id ? activeSapSystem() : listSapSystems().find(s => s.type !== 'ECC'));
+              return (
             <div className="space-y-3">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Live S/4HANA (S8H) Instance</label>
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Live S/4HANA ({s4?.id || 'not configured'}) Instance</label>
               <div className={`p-4 bg-gradient-to-br from-slate-900 to-[#002f5a] text-white rounded-2xl border border-slate-850 shadow-lg space-y-3 transition-opacity ${s8hConnStatus === 'Inactive' ? 'opacity-50' : ''}`}>
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black text-blue-300 uppercase tracking-tight">S8H - S/4 2025</span>
+                  <span className="text-[11px] font-black text-blue-300 uppercase tracking-tight">{s4 ? `${s4.id} - ${s4.description}` : 'No S/4HANA system configured'}</span>
                   <div className={`flex items-center space-x-1.5 px-2 py-0.5 rounded-full border ${s8hConnStatus === 'Connected' ? 'bg-green-950/60 border-green-800/60' : s8hConnStatus === 'Unreachable' ? 'bg-rose-950/60 border-rose-800/60' : s8hConnStatus === 'Checking' ? 'bg-amber-950/60 border-amber-800/60' : 'bg-slate-800/60 border-slate-700/60'}`}>
                     <span className={`w-1.5 h-1.5 rounded-full ${s8hConnStatus === 'Connected' ? 'bg-green-500 animate-pulse' : s8hConnStatus === 'Unreachable' ? 'bg-rose-500' : s8hConnStatus === 'Checking' ? 'bg-amber-400 animate-pulse' : 'bg-slate-500'}`}></span>
                     <span className={`text-[8px] font-black uppercase tracking-wider ${s8hConnStatus === 'Connected' ? 'text-green-400' : s8hConnStatus === 'Unreachable' ? 'text-rose-400' : s8hConnStatus === 'Checking' ? 'text-amber-400' : 'text-slate-400'}`}>
@@ -2110,34 +2113,30 @@ const App: React.FC = () => {
                 <div className="space-y-1.5 text-[10px]">
                   <div className="flex justify-between">
                     <span className="text-slate-400 font-bold">Client:</span>
-                    <span className="font-black text-slate-200">100</span>
+                    <span className="font-black text-slate-200">{s4?.client || '-'}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400 font-bold">User:</span>
-                    <span className="font-black text-slate-200">STUDENT069</span>
+                    <span className="text-slate-400 font-bold">Host:</span>
+                    <span className="font-black text-slate-200">{s4 ? sapHostLabel(s4) || '-' : '-'}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400 font-bold">Router String:</span>
-                    <span className="font-black text-slate-200">/H/161.38.17.212</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400 font-bold">Host IP:</span>
-                    <span className="font-black text-slate-200">172.21.72.31</span>
+                    <span className="text-slate-400 font-bold">Connectivity:</span>
+                    <span className="font-black text-slate-200">{s4 ? (s4.connectivity === 'btp-destination' ? 'BTP destination' : 'Direct') : '-'}</span>
                   </div>
                 </div>
 
                 <div className="pt-2 border-t border-slate-800/60 flex flex-col gap-1.5">
                   <a 
-                    href={sapFioriBase()} 
+                    href={s4 ? sapFioriBase(s4) : undefined} 
                     target="_blank" 
                     rel="noopener noreferrer" 
                     className="flex items-center justify-center space-x-2 p-2 bg-blue-600/40 border border-blue-500/40 hover:bg-blue-600 hover:text-white text-[9px] font-black uppercase tracking-wider rounded-xl transition-all text-center cursor-pointer"
                   >
                     <i className="fas fa-cubes text-[10px]"></i>
-                    <span>{activeSapSystem().id || 'S8H'} Fiori Launchpad</span>
+                    <span>{s4?.id || ''} Fiori Launchpad</span>
                   </a>
                   <a 
-                    href={sapWebguiBase()} 
+                    href={s4 ? sapWebguiBase(s4) : undefined} 
                     target="_blank" 
                     rel="noopener noreferrer" 
                     className="flex items-center justify-center space-x-2 p-2 bg-slate-800 border border-slate-700 hover:bg-slate-700 hover:text-white text-[9px] font-black uppercase tracking-wider rounded-xl transition-all text-center cursor-pointer"
@@ -2152,6 +2151,8 @@ const App: React.FC = () => {
                 </div>
               </div>
             </div>
+              );
+            })()}
 
             {/* S/4HANA Transformation Intelligence */}
             <div className="space-y-3">
@@ -2473,7 +2474,7 @@ const App: React.FC = () => {
                 type="button"
                 id="env-toggle-ecc"
                 onClick={() => setSapBackendTarget('ECC')}
-                title="Connect only to SAP ECC 6.0 (Client 800). Never queries S/4HANA."
+                title={`Connect only to SAP ECC (${(() => { const e = listSapSystems().find(s => s.type === 'ECC'); return e ? `${e.id}, Client ${e.client}` : 'not configured'; })()}). Never queries S/4HANA.`}
                 className={`px-2.5 py-1 rounded-lg text-[9px] md:text-[10px] font-black uppercase tracking-tight transition-all duration-200 cursor-pointer flex items-center space-x-1 ${
                   sapBackendTarget === 'ECC' 
                     ? 'bg-emerald-600 text-white shadow-sm ring-1 ring-emerald-500' 
@@ -2501,7 +2502,7 @@ const App: React.FC = () => {
                 type="button"
                 id="env-toggle-s4hana"
                 onClick={() => setSapBackendTarget('S/4HANA')}
-                title="Connect only to SAP S/4HANA (Client 100). Never queries ECC."
+                title={`Connect only to SAP S/4HANA (${(() => { const s = listSapSystems().find(x => x.type !== 'ECC'); return s ? `${s.id}, Client ${s.client}` : 'not configured'; })()}). Never queries ECC.`}
                 className={`px-2.5 py-1 rounded-lg text-[9px] md:text-[10px] font-black uppercase tracking-tight transition-all duration-200 cursor-pointer flex items-center space-x-1 ${
                   sapBackendTarget === 'S/4HANA' 
                     ? 'bg-indigo-600 text-white shadow-sm ring-1 ring-indigo-500' 
