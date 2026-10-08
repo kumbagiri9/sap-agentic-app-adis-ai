@@ -9,11 +9,11 @@ import { eccLiveSystemInfo, eccReadAbapSource, eccReadOnlyMonitorCall, eccReadTa
 import { buildEccSystemLogReport, collectEccSystemLog, groupSysLog, type SysLogRow } from './eccSystemLogService';
 import { parseFlist } from './abapLiveDataService';
 
-type Llm = (systemInstruction: string, prompt: string) => Promise<string>;
-type Update = (agent: string, action: string) => void;
-type Row = Record<string, string>;
-type Section = { title: string; columns: [string, string][]; rows: Record<string, string | number>[]; stats?: { label: string; value: string }[]; note: string; pageSize?: number };
-type Built = { sections: Section[]; facts: Record<string, unknown>; dashboard?: any; style?: 'facts' | 'explain' | 'recommend' | 'rca' | 'report' };
+export type Llm = (systemInstruction: string, prompt: string) => Promise<string>;
+export type Update = (agent: string, action: string) => void;
+export type Row = Record<string, string>;
+export type Section = { title: string; columns: [string, string][]; rows: Record<string, string | number>[]; stats?: { label: string; value: string }[]; note: string; pageSize?: number };
+export type Built = { sections: Section[]; facts: Record<string, unknown>; dashboard?: any; style?: 'facts' | 'explain' | 'recommend' | 'rca' | 'report' };
 
 export type EccBasisIntent =
   'JOBS_CURRENT' | 'JOBS_COMPARE' | 'JOB_EXPLAIN' | 'TRACE' | 'DUMPS_TODAY' | 'DUMPS_COMPARE' | 'DUMPS_QUALITY' | 'DUMPS_RFC' |
@@ -59,33 +59,33 @@ export function classifyEccBasisIntent(query: string): EccBasisIntent | null {
 
 // ---------- live helpers ----------
 const AGENT = 'SAP ECC Basis System Admin AI Agent';
-const ymd = (d: Date) => `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
-const toDate = (s: string) => new Date(Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8))));
-const addDays = (s: string, n: number) => ymd(new Date(toDate(s).getTime() + n * 86_400_000));
-const fd = (s: string) => /^\d{8}/.test(s || '') && s.slice(0, 8) !== '00000000' ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : '';
-const ft = (s: string) => /^\d{6}$/.test(s || '') ? `${s.slice(0, 2)}:${s.slice(2, 4)}:${s.slice(4, 6)}` : '';
-const n0 = (v: unknown) => Number(String(v ?? '').trim()) || 0;
-const fmt = (n: number) => n.toLocaleString('en-US');
-const pct = (a: number, b: number) => b ? `${Math.round(a / b * 1000) / 10}%` : '\u2014';
-const quote = (v: string) => `'${String(v).replace(/'/g, "''")}'`;
-const inList = (vals: string[]) => `( ${vals.map(quote).join(' , ')} )`;
-const errText = (e: any) => String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '');
-const sapException = (e: any) => { const m = errText(e).match(/failed \(HTTP (\d+)\):\s*([A-Z0-9_]+)/); return m ? `${m[2]} (HTTP ${m[1]})` : errText(e).slice(0, 200); };
+export const ymd = (d: Date) => `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
+export const toDate = (s: string) => new Date(Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8))));
+export const addDays = (s: string, n: number) => ymd(new Date(toDate(s).getTime() + n * 86_400_000));
+export const fd = (s: string) => /^\d{8}/.test(s || '') && s.slice(0, 8) !== '00000000' ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : '';
+export const ft = (s: string) => /^\d{6}$/.test(s || '') ? `${s.slice(0, 2)}:${s.slice(2, 4)}:${s.slice(4, 6)}` : '';
+export const n0 = (v: unknown) => Number(String(v ?? '').trim()) || 0;
+export const fmt = (n: number) => n.toLocaleString('en-US');
+export const pct = (a: number, b: number) => b ? `${Math.round(a / b * 1000) / 10}%` : '\u2014';
+export const quote = (v: string) => `'${String(v).replace(/'/g, "''")}'`;
+export const inList = (vals: string[]) => `( ${vals.map(quote).join(' , ')} )`;
+export const errText = (e: any) => String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '');
+export const sapException = (e: any) => { const m = errText(e).match(/failed \(HTTP (\d+)\):\s*([A-Z0-9_]+)/); return m ? `${m[2]} (HTTP ${m[1]})` : errText(e).slice(0, 200); };
 
 /** All matching rows in one RFC_READ_TABLE call (ROWSKIPS paging re-scans every earlier row on large tables). */
-function readAll(table: string, fields: string[], where: string, cap = 400_000): { rows: Row[]; truncated: boolean } {
+export function readAll(table: string, fields: string[], where: string, cap = 400_000): { rows: Row[]; truncated: boolean } {
   const r = eccReadTableBulk(table, fields, where ? toOptionLines(where) : [], cap + 1);
   const rows = r.slice(0, cap).map(x => Object.fromEntries(Object.entries(x).map(([k, v]) => [k, String(v ?? '').trim()])));
   return { rows, truncated: r.length > cap };
 }
-function readIn(table: string, fields: string[], field: string, values: string[], extra = ''): Row[] {
+export function readIn(table: string, fields: string[], field: string, values: string[], extra = ''): Row[] {
   const out: Row[] = [];
   const uniq = [...new Set(values.filter(Boolean))];
   for (let i = 0; i < uniq.length; i += 100) out.push(...readAll(table, fields, `${field} IN ${inList(uniq.slice(i, i + 100))}${extra ? ` AND ${extra}` : ''}`).rows);
   return out;
 }
 /** Total rows per table (EM_GET_NUMBER_OF_ENTRIES); empty when the function is not available. */
-function rowCounts(tables: string[]): Map<string, number> {
+export function rowCounts(tables: string[]): Map<string, number> {
   try {
     const r = eccReadOnlyMonitorCall('EM_GET_NUMBER_OF_ENTRIES', {}, ['IT_TABLES'], { IT_TABLES: tables.map(t => ({ TABNAME: t })) });
     return new Map((r.tables.IT_TABLES || []).map(x => [x.TABNAME, n0(x.TABROWS)]));
@@ -93,7 +93,7 @@ function rowCounts(tables: string[]): Map<string, number> {
 }
 
 let langCache: { key: string; spras: string } | null = null;
-function spras(): string {
+export function spras(): string {
   const iso = (activeEccSystem()?.language || 'EN').toUpperCase();
   if (iso.length === 1) return iso;
   if (langCache?.key === iso) return langCache.spras;
@@ -102,7 +102,7 @@ function spras(): string {
   return s;
 }
 const domainCache = new Map<string, Map<string, string>>();
-function domainTexts(dom: string): Map<string, string> {
+export function domainTexts(dom: string): Map<string, string> {
   const key = `${activeEccSystem()?.id}|${dom}`;
   const hit = domainCache.get(key);
   if (hit) return hit;
@@ -112,11 +112,11 @@ function domainTexts(dom: string): Map<string, string> {
   return m;
 }
 /** Value texts of a field from its domain (DD03L -> DD07T), in the logon language. */
-function fieldValueTexts(table: string, field: string): Map<string, string> {
+export function fieldValueTexts(table: string, field: string): Map<string, string> {
   const dom = readAll('DD03L', ['DOMNAME'], `TABNAME = ${quote(table)} AND FIELDNAME = ${quote(field)} AND AS4LOCAL = 'A'`).rows[0]?.DOMNAME || '';
   return domainTexts(dom);
 }
-const readFirst = (table: string, fields: string[], where: string): Row | undefined =>
+export const readFirst = (table: string, fields: string[], where: string): Row | undefined =>
   ((sapEccTableGateway.readTable({ table, fields, filters: toOptionLines(where), rowCount: 1, rowSkip: 0 } as any) as any).rows || [])[0];
 const jobStatusCache = new Map<string, Map<string, string>>();
 /** Background job status codes from SAP's own constants (include LBTCHDEF: btc_running = 'R', ...). */
@@ -136,7 +136,7 @@ function jobStatusTexts(): Map<string, string> {
 const statusCode = (texts: Map<string, string>, name: string) => [...texts.entries()].find(([, t]) => t.toLowerCase() === name)?.[0] || '';
 
 /** ECC system date/time (MSS_GET_SY_DATE_TIME); the app server clock is used only when the system does not provide it. */
-function eccNow(): { date: string; time: string; source: string } {
+export function eccNow(): { date: string; time: string; source: string } {
   try {
     const r = eccReadOnlyMonitorCall('MSS_GET_SY_DATE_TIME', {}).scalars;
     const d = (r.SAPDATE || '').replace(/-/g, ''); const t = (r.SAPTIME || '').replace(/:/g, '');
@@ -145,9 +145,9 @@ function eccNow(): { date: string; time: string; source: string } {
   const now = new Date();
   return { date: ymd(new Date(now.getTime() - now.getTimezoneOffset() * 60_000)), time: '', source: 'application server clock (ECC did not return its system date)' };
 }
-const secondsBetween = (d1: string, t1: string, d2: string, t2: string) => (toDate(d2).getTime() - toDate(d1).getTime()) / 1000 + (n0(t2.slice(0, 2)) * 3600 + n0(t2.slice(2, 4)) * 60 + n0(t2.slice(4, 6))) - (n0(t1.slice(0, 2)) * 3600 + n0(t1.slice(2, 4)) * 60 + n0(t1.slice(4, 6)));
-const dur = (sec: number) => sec < 0 ? '' : sec < 120 ? `${Math.round(sec)} s` : sec < 7200 ? `${Math.round(sec / 60)} min` : sec < 172_800 ? `${Math.round(sec / 360) / 10} h` : `${Math.round(sec / 8640) / 10} days`;
-const countBy = <T>(rows: T[], key: (r: T) => string) => { const m = new Map<string, number>(); for (const r of rows) { const k = key(r); m.set(k, (m.get(k) || 0) + 1); } return m; };
+export const secondsBetween = (d1: string, t1: string, d2: string, t2: string) => (toDate(d2).getTime() - toDate(d1).getTime()) / 1000 + (n0(t2.slice(0, 2)) * 3600 + n0(t2.slice(2, 4)) * 60 + n0(t2.slice(4, 6))) - (n0(t1.slice(0, 2)) * 3600 + n0(t1.slice(2, 4)) * 60 + n0(t1.slice(4, 6)));
+export const dur = (sec: number) => sec < 0 ? '' : sec < 120 ? `${Math.round(sec)} s` : sec < 7200 ? `${Math.round(sec / 60)} min` : sec < 172_800 ? `${Math.round(sec / 360) / 10} h` : `${Math.round(sec / 8640) / 10} days`;
+export const countBy = <T>(rows: T[], key: (r: T) => string) => { const m = new Map<string, number>(); for (const r of rows) { const k = key(r); m.set(k, (m.get(k) || 0) + 1); } return m; };
 
 // ---------- domain readers ----------
 type Job = Row & { STATUS_TEXT: string };
@@ -186,10 +186,10 @@ function readWorkProcesses(instances: string[]): Wp[] {
 function readLocks(): Row[] {
   return (eccReadOnlyMonitorCall('ENQUEUE_READ', { GCLIENT: '', GNAME: '', GARG: '', GUNAME: '' }, ['ENQ']).tables.ENQ || []) as Row[];
 }
-function readUsers(names: string[]): Map<string, Row> {
+export function readUsers(names: string[]): Map<string, Row> {
   return new Map(readIn('USR02', ['BNAME', 'UFLAG', 'GLTGV', 'GLTGB', 'USTYP', 'TRDAT'], 'BNAME', names).map(u => [u.BNAME, u]));
 }
-const userProblem = (u: Row | undefined, today: string) => {
+export const userProblem = (u: Row | undefined, today: string) => {
   if (!u) return 'User does not exist in USR02';
   const p: string[] = [];
   if (u.UFLAG && u.UFLAG !== '0') p.push(`locked (UFLAG ${u.UFLAG})`);
@@ -260,7 +260,7 @@ function jobsCurrent(c: Ctx): Built {
   };
 }
 
-function weekStart(d: string) { const day = toDate(d).getUTCDay(); return addDays(d, -((day + 6) % 7)); }
+export function weekStart(d: string) { const day = toDate(d).getUTCDay(); return addDays(d, -((day + 6) % 7)); }
 function jobsCompare(c: Ctx): Built {
   const thisMon = weekStart(c.now.date); const lastMon = addDays(thisMon, -7); const lastSun = addDays(thisMon, -1);
   const elapsed = Math.round((toDate(c.now.date).getTime() - toDate(thisMon).getTime()) / 86_400_000) + 1;
@@ -380,7 +380,7 @@ function dumpsToday(c: Ctx): Built {
   };
 }
 
-function monthStart(d: string) { return `${d.slice(0, 6)}01`; }
+export function monthStart(d: string) { return `${d.slice(0, 6)}01`; }
 function dumpsCompare(c: Ctx): Built {
   const thisStart = monthStart(c.now.date); const lastEnd = addDays(thisStart, -1); const lastStart = monthStart(lastEnd);
   const day = Number(c.now.date.slice(6, 8)); const lastSame = addDays(lastStart, Math.min(day, Number(lastEnd.slice(6, 8))) - 1);
