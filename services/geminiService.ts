@@ -14493,6 +14493,9 @@ function needsEccLiveRecovery(query: string, result: { text: string; toolResults
   // A raw generic table read (first page, no aggregation) does not answer a totals/ranking/breakdown question.
   const genericOnly = withData.every(r => /^(sap_read_table|ecc_rfc_read_table)$/.test(String(r.toolName)) || r.type === 'ecc_table_data');
   if (genericOnly && /\b(by|per|top|total|totals|sum|how many|count|number of|average|highest|lowest|largest|most|least|group(ed)?|breakdown|summary|overview)\b/i.test(query)) return true;
+  // An unfiltered first page does not answer a question that asks for a subset (active, open, locked, ...).
+  const unfiltered = withData.every(r => !String((r.data as any)?.optionsWhereClause || (r.data as any)?.whereClause || '').trim());
+  if (genericOnly && unfiltered && /\b(active|inactive|open|closed|locked|unlocked|blocked|expired|valid|unpaid|paid|overdue|pending|failed|cancell?ed|released|completed|recent|latest|last|today|yesterday|this|current|since|before|after|between|year|month|week|status|without|not|never|only)\b/i.test(query)) return true;
   const idocOnly = withData.every(r => /idoc/i.test(`${r.type} ${r.toolName}`));
   return idocOnly && !/\b(idocs?|edi|ale|message types?|edidc|edids|status (5\d|6\d|[0-4]\d))\b/i.test(query);
 }
