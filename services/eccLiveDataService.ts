@@ -115,7 +115,7 @@ const quote = (v: string) => `'${String(v).replace(/'/g, "''")}'`;
 const NAME = /^[A-Z0-9_/]{1,30}$/;
 
 // RFC_READ_TABLE OPTIONS lines are limited to 72 characters; split on spaces outside literals.
-function toOptionLines(where: string): string[] {
+export function toOptionLines(where: string): string[] {
   const lines: string[] = [];
   let cur = '';
   for (const tok of where.match(/'(?:[^']|'')*'|\S+/g) || []) {

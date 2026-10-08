@@ -111,7 +111,7 @@ async function sysDate(): Promise<string> {
 }
 
 // ---------- source retrieval ----------
-type Unit = { name: string; master: string; source: string };
+export type Unit = { name: string; master: string; source: string };
 const classOf = (master: string) => (/^(.+?)=+CP$/.exec(master) || [])[1];
 
 // Resolves a repository main program (report, class pool, function group) into real source units.
@@ -151,7 +151,7 @@ async function inBatches<T, R>(items: T[], size: number, fn: (t: T) => Promise<R
 }
 
 type ProgInfo = { name: string; subc: string; cnam: string; cdat: string; unam: string; udat: string };
-const SUBC_TEXT: Record<string, string> = { '1': 'Executable program', K: 'Class pool', F: 'Function group', I: 'Include', M: 'Module pool', J: 'Interface pool', S: 'Subroutine pool' };
+export const SUBC_TEXT: Record<string, string> = { '1': 'Executable program', K: 'Class pool', F: 'Function group', I: 'Include', M: 'Module pool', J: 'Interface pool', S: 'Subroutine pool' };
 async function recentCustomPrograms(limit: number, subcs = ['1', 'K']): Promise<{ list: ProgInfo[]; total: number; error?: string }> {
   const r = await q(`SELECT NAME, SUBC, CNAM, CDAT, UNAM, UDAT FROM PROGDIR WHERE STATE = 'A' AND ( NAME LIKE 'Z%' OR NAME LIKE 'Y%' ) AND SUBC IN ( ${inList(subcs)} ) ORDER BY UDAT DESCENDING`, limit);
   return { list: r.rows.map(x => ({ name: x.NAME, subc: x.SUBC, cnam: x.CNAM, cdat: x.CDAT, unam: x.UNAM, udat: x.UDAT })), total: r.total, error: r.error };
@@ -206,7 +206,7 @@ function splitStatements(src: string): Stmt[] {
 type SimplInfo = { item: string; replacement: string; cds?: string };
 // Publicly documented S/4HANA Simplification List items (general SAP product knowledge used only
 // to interpret real live repository references; row counts and replacement objects are read live).
-const SIMPLIFICATION: Record<string, SimplInfo> = {
+export const SIMPLIFICATION: Record<string, SimplInfo> = {
   KONV: { item: 'SD pricing conditions moved to PRCD_ELEMENTS', replacement: 'PRCD_ELEMENTS' },
   VBUK: { item: 'SD header status table removed (status fields moved to VBAK/LIKP/VBRK)', replacement: 'VBAK' },
   VBUP: { item: 'SD item status table removed (status fields moved to VBAP/LIPS)', replacement: 'VBAP' },
@@ -308,7 +308,7 @@ function scanUnit(unit: Unit): UnitScan {
 }
 
 // ---------- dumps ----------
-function parseFlist(flist: string): Record<string, string> {
+export function parseFlist(flist: string): Record<string, string> {
   const out: Record<string, string> = {};
   let i = 0;
   while (i + 5 <= flist.length) {
@@ -319,7 +319,7 @@ function parseFlist(flist: string): Record<string, string> {
   }
   return out;
 }
-type Dump = { date: string; time: string; user: string; host: string; error: string; exception: string; program: string; include: string; line: number };
+export type Dump = { date: string; time: string; user: string; host: string; error: string; exception: string; program: string; include: string; line: number };
 async function dumps(fromDate: string, maxRows = 2000): Promise<{ list: Dump[]; error?: string }> {
   const r = await q(`SELECT DATUM, UZEIT, UNAME, AHOST, FLIST FROM SNAP_BEG WHERE SEQNO = '000' AND DATUM >= '${fromDate}' ORDER BY DATUM DESCENDING, UZEIT DESCENDING`, maxRows);
   return {
@@ -358,7 +358,7 @@ async function sourceAround(d: Dump, before = 12, after = 6): Promise<{ rows: { 
   return { rows, object, context };
 }
 
-function groupDumps(list: Dump[]) {
+export function groupDumps(list: Dump[]) {
   const m = new Map<string, { error: string; program: string; count: number; users: Set<string>; first: string; last: string }>();
   for (const d of list) {
     const k = `${d.error}|${d.program}`;
@@ -1005,6 +1005,8 @@ export type AbapSpecFacts = {
   classes: string[]; transactionsCalled: string[]; submits: string[]; authChecks: string[]; events: string[]; routines: string[]; methods: string[];
   selects: SelectFinding[]; writes: { table: string; op: string; unit: string; line: number }[];
   simplification: { table: string; item: string; replacement: string; rows: number | string; redirect: string; impact: string }[];
+  // Where the facts were read; absent = the S/4HANA system via ADT.
+  origin?: { system: string; sourceVia: string; repository: string };
 };
 
 export async function collectAbapSpecFacts(name: string): Promise<AbapSpecFacts | null> {
@@ -1032,18 +1034,8 @@ export async function collectAbapSpecFacts(name: string): Promise<AbapSpecFacts 
     pkg ? q(`SELECT CTEXT FROM TDEVCT WHERE DEVCLASS = '${pkg}' AND SPRAS = 'E'`, 1) : Promise.resolve({ rows: [], total: 0 } as Q),
     tr.rows.length ? q(`SELECT TRKORR, AS4TEXT FROM E07T WHERE LANGU = 'E' AND TRKORR IN ( ${inList(tr.rows.map(x => x.TRKORR))} )`, 50) : Promise.resolve({ rows: [], total: 0 } as Q)
   ]);
-  const scans = units.map(scanUnit);
-  const stmts = scans.flatMap(s => s.stmts.map(x => ({ ...x, unit: s.unit.name })));
-  const dbTables = new Map(d010.rows.filter(x => ['TRANSP', 'VIEW', 'CLUSTER', 'POOL'].includes(x.TABCLASS)).map(x => [x.TABNAME, x]));
-  const writes: AbapSpecFacts['writes'] = [];
-  for (const s of stmts) {
-    const w = /^(UPDATE|MODIFY|INSERT|DELETE)\s+(?:FROM\s+|INTO\s+)?([A-Z][A-Z0-9_\/]{1,29})\b/.exec(s.up);
-    if (w && dbTables.has(w[2])) writes.push({ table: w[2], op: w[1], unit: s.unit, line: s.line });
-  }
-  const selects = scans.flatMap(s => s.selects);
-  const readSet = new Set(selects.flatMap(s => s.tables));
-  const writeSet = new Set(writes.map(w => w.table));
-  const simplUsed = [...dbTables.keys()].filter(t => SIMPLIFICATION[t]);
+  const a = analyzeSpecSource(units, d010.rows);
+  const simplUsed = a.simplUsed;
   const [simplDd, simplCnt] = await Promise.all([
     simplUsed.length ? q(`SELECT TABNAME, TABCLASS, VIEWREF FROM DD02L WHERE AS4LOCAL = 'A' AND TABNAME IN ( ${inList(simplUsed)} )`, 50) : Promise.resolve({ rows: [], total: 0 } as Q),
     Promise.all(simplUsed.map(async t => ({ t, r: await q(`SELECT COUNT( * ) AS N FROM ${t}`, 1) })))
@@ -1053,6 +1045,34 @@ export async function collectAbapSpecFacts(name: string): Promise<AbapSpecFacts 
     const st: TableStat = { rows: c && !c.r.error ? num(c.r.rows[0]?.N) : null, tabclass: d?.TABCLASS || '', viewref: d?.VIEWREF || '', replacementExists: true, cdsExists: false };
     return { table: t, item: SIMPLIFICATION[t].item, replacement: SIMPLIFICATION[t].replacement, rows: st.rows ?? '', redirect: st.viewref || (st.tabclass === 'VIEW' ? 'Compatibility view' : ''), impact: impactOf(t, st).text };
   });
+  const fmNames = a.fmNames;
+  const fmT = fmNames.length ? await q(`SELECT A~FUNCNAME, B~STEXT FROM TFDIR AS A LEFT OUTER JOIN TFTIT AS B ON A~FUNCNAME = B~FUNCNAME AND B~SPRAS = 'E' WHERE A~FUNCNAME IN ( ${inList(fmNames)} )`, 100) : { rows: [] } as any;
+  return {
+    name, master, kind: SUBC_TEXT[p.SUBC] || p.SUBC, title: (title.rows.find(x => x.SPRSL === 'E') || title.rows[0])?.TEXT || '',
+    pkg, pkgText: pkgT.rows[0]?.CTEXT || '', created: `${fmtD(p.CDAT)} by ${p.CNAM}`, changed: `${fmtD(p.UDAT)} by ${p.UNAM}`, sysDate: fmtD(sysD),
+    transports: tr.rows.map(x => ({ trkorr: x.TRKORR, text: trT.rows.find(t => t.TRKORR === x.TRKORR)?.AS4TEXT || '', user: x.AS4USER, date: fmtD(x.AS4DATE), status: x.TRSTATUS === 'R' ? 'Released' : x.TRSTATUS === 'D' ? 'Modifiable' : x.TRSTATUS })),
+    tcodes: tc.rows.map(x => x.TCODE), variants: num(varid.rows[0]?.N), jobSteps: num(jobs.rows[0]?.N),
+    dumps: groupDumps(dm.list.filter(d => d.program === master || d.include.startsWith(name))),
+    ...a.facts,
+    functions: fmNames.map(f => { const r = fmT.rows.find((x: any) => x.FUNCNAME === f); return { name: f, description: r?.STEXT || '', exists: r ? 'Yes' : 'No' }; }),
+    simplification
+  };
+}
+
+// Source-derived parts of a specification (shared by the S/4HANA ADT and the ECC RFC builders).
+export function analyzeSpecSource(units: Unit[], d010: Record<string, string>[]) {
+  const scans = units.map(scanUnit);
+  const stmts = scans.flatMap(s => s.stmts.map(x => ({ ...x, unit: s.unit.name })));
+  const dbTables = new Map(d010.filter(x => ['TRANSP', 'VIEW', 'CLUSTER', 'POOL'].includes(x.TABCLASS)).map(x => [x.TABNAME, x]));
+  const writes: AbapSpecFacts['writes'] = [];
+  for (const s of stmts) {
+    const w = /^(UPDATE|MODIFY|INSERT|DELETE)\s+(?:FROM\s+|INTO\s+)?([A-Z][A-Z0-9_\/]{1,29})\b/.exec(s.up);
+    if (w && dbTables.has(w[2])) writes.push({ table: w[2], op: w[1], unit: s.unit, line: s.line });
+  }
+  const selects = scans.flatMap(s => s.selects);
+  const readSet = new Set(selects.flatMap(s => s.tables));
+  const writeSet = new Set(writes.map(w => w.table));
+  const simplUsed = [...dbTables.keys()].filter(t => SIMPLIFICATION[t]);
   const srcUp = units.map(u => u.source).join('\n').toUpperCase();
   const inSource = (t: string) => new RegExp(`(^|[^A-Z0-9_/])${t.replace(/\//g, '\\/')}([^A-Z0-9_]|$)`).test(srcUp);
   const tables: SpecTable[] = [...dbTables.values()].filter(x => readSet.has(x.TABNAME) || writeSet.has(x.TABNAME) || inSource(x.TABNAME)).map(x => ({
@@ -1060,9 +1080,8 @@ export async function collectAbapSpecFacts(name: string): Promise<AbapSpecFacts 
     access: readSet.has(x.TABNAME) && writeSet.has(x.TABNAME) ? 'Read / Write' : writeSet.has(x.TABNAME) ? 'Write' : readSet.has(x.TABNAME) ? 'Read' : 'Declared / type reference',
     simplification: SIMPLIFICATION[x.TABNAME]?.item || ''
   })).sort((a, b) => a.access.localeCompare(b.access) || a.table.localeCompare(b.table));
-  const structures = d010.rows.filter(x => !dbTables.has(x.TABNAME) && inSource(x.TABNAME)).map(x => ({ name: x.TABNAME, description: x.DDTEXT || '' }));
+  const structures = d010.filter(x => !dbTables.has(x.TABNAME) && inSource(x.TABNAME)).map(x => ({ name: x.TABNAME, description: x.DDTEXT || '' }));
   const fmNames = [...new Set(stmts.map(s => (/^CALL FUNCTION\s+'([^']+)'/.exec(s.up) || [])[1]).filter(Boolean) as string[])];
-  const fmT = fmNames.length ? await q(`SELECT A~FUNCNAME, B~STEXT FROM TFDIR AS A LEFT OUTER JOIN TFTIT AS B ON A~FUNCNAME = B~FUNCNAME AND B~SPRAS = 'E' WHERE A~FUNCNAME IN ( ${inList(fmNames)} )`, 100) : { rows: [] } as any;
   const selection: AbapSpecFacts['selection'] = [];
   for (const s of stmts.filter(x => /^(PARAMETERS|SELECT-OPTIONS)\b/.test(x.up))) {
     const kind = s.up.startsWith('PARAMETERS') ? 'Parameter' : 'Select-option';
@@ -1072,19 +1091,16 @@ export async function collectAbapSpecFacts(name: string): Promise<AbapSpecFacts 
   }
   const uniq = (re: RegExp) => [...new Set(stmts.map(s => (re.exec(s.up) || [])[1]).filter(Boolean) as string[])];
   return {
-    name, master, kind: SUBC_TEXT[p.SUBC] || p.SUBC, title: (title.rows.find(x => x.SPRSL === 'E') || title.rows[0])?.TEXT || '',
-    pkg, pkgText: pkgT.rows[0]?.CTEXT || '', created: `${fmtD(p.CDAT)} by ${p.CNAM}`, changed: `${fmtD(p.UDAT)} by ${p.UNAM}`, sysDate: fmtD(sysD),
-    transports: tr.rows.map(x => ({ trkorr: x.TRKORR, text: trT.rows.find(t => t.TRKORR === x.TRKORR)?.AS4TEXT || '', user: x.AS4USER, date: fmtD(x.AS4DATE), status: x.TRSTATUS === 'R' ? 'Released' : x.TRSTATUS === 'D' ? 'Modifiable' : x.TRSTATUS })),
-    tcodes: tc.rows.map(x => x.TCODE), variants: num(varid.rows[0]?.N), jobSteps: num(jobs.rows[0]?.N),
-    dumps: groupDumps(dm.list.filter(d => d.program === master || d.include.startsWith(name))),
-    units: units.map(u => ({ name: u.name, lines: u.source.split(/\r?\n/).length })), source: units.map(u => `* ===== ${u.name} =====\n${u.source}`).join('\n'),
-    selection, tables, structures,
-    functions: fmNames.map(f => { const r = fmT.rows.find((x: any) => x.FUNCNAME === f); return { name: f, description: r?.STEXT || '', exists: r ? 'Yes' : 'No' }; }),
-    classes: [...new Set(stmts.flatMap(s => s.up.match(/\b(?:CL|ZCL|YCL|CX|IF)_[A-Z0-9_]{2,27}\b/g) || []))],
-    transactionsCalled: uniq(/CALL TRANSACTION\s+'([^']+)'/), submits: uniq(/^SUBMIT\s+([A-Z0-9_\/]+)/), authChecks: uniq(/AUTHORITY-CHECK\s+OBJECT\s+'([^']+)'/),
-    events: [...new Set(stmts.filter(s => /^(INITIALIZATION|AT SELECTION-SCREEN|START-OF-SELECTION|END-OF-SELECTION|TOP-OF-PAGE|LOAD-OF-PROGRAM|AT LINE-SELECTION|AT USER-COMMAND)\b/.test(s.up)).map(s => s.up.replace(/\s*\.?$/, '')))],
-    routines: scans.flatMap(s => s.forms), methods: scans.flatMap(s => s.methods),
-    selects, writes, simplification
+    simplUsed, fmNames,
+    facts: {
+      units: units.map(u => ({ name: u.name, lines: u.source.split(/\r?\n/).length })), source: units.map(u => `* ===== ${u.name} =====\n${u.source}`).join('\n'),
+      selection, tables, structures,
+      classes: [...new Set(stmts.flatMap(s => s.up.match(/\b(?:CL|ZCL|YCL|CX|IF)_[A-Z0-9_]{2,27}\b/g) || []))],
+      transactionsCalled: uniq(/CALL TRANSACTION\s+'([^']+)'/), submits: uniq(/^SUBMIT\s+([A-Z0-9_\/]+)/), authChecks: uniq(/AUTHORITY-CHECK\s+OBJECT\s+'([^']+)'/),
+      events: [...new Set(stmts.filter(s => /^(INITIALIZATION|AT SELECTION-SCREEN|START-OF-SELECTION|END-OF-SELECTION|TOP-OF-PAGE|LOAD-OF-PROGRAM|AT LINE-SELECTION|AT USER-COMMAND)\b/.test(s.up)).map(s => s.up.replace(/\s*\.?$/, '')))],
+      routines: scans.flatMap(s => s.forms), methods: scans.flatMap(s => s.methods),
+      selects, writes
+    }
   };
 }
 
@@ -1132,7 +1148,7 @@ export function renderAbapSpecDocument(f: AbapSpecFacts, ai: AbapSpecNarrative |
 <style>body{font-family:Calibri,'Segoe UI',sans-serif;font-size:11pt;line-height:1.45}h1{color:#0a3d62;font-size:22pt}h2{color:#0a3d62;border-bottom:1px solid #0a3d62;margin-top:24pt}h3{color:#1e5f8c}table{border-collapse:collapse;width:100%;margin:6pt 0}th{background:#0a3d62;color:#fff;text-align:left}th,td{border:1px solid #9bb;padding:3pt 5pt;font-size:9.5pt;vertical-align:top}pre{font-family:Consolas,monospace;font-size:8pt;background:#f4f6f8;border:1px solid #ccd;padding:6pt;white-space:pre-wrap}.note{color:#555;font-size:9pt}</style></head><body>
 <h1>Technical &amp; Functional Specification</h1>
 <p><strong>${esc(f.name)}</strong>${f.title ? ` &mdash; ${esc(f.title)}` : ''}</p>
-<p class='note'>Generated on ${esc(f.sysDate)} from the live S/4HANA system (S8H, client 100). Object attributes, tables, function modules, transports and runtime history are read live from the repository; the source code is read live via ADT. Functional narrative and the S/4HANA standard assessment are AI-derived from that real source and must be reviewed by the responsible consultant.</p>
+<p class='note'>Generated on ${esc(f.sysDate)} from the live ${esc(f.origin?.system || 'S/4HANA system (S8H, client 100)')}. Object attributes, tables, function modules, transports and runtime history are read live from the repository; the source code is read live via ${esc(f.origin?.sourceVia || 'ADT')}. Functional narrative and the S/4HANA standard assessment are AI-derived from that real source and must be reviewed by the responsible consultant.</p>
 
 <h2>1. Document Control</h2>
 ${htmlTable(['Attribute', 'Value'], [
@@ -1193,7 +1209,7 @@ export function abapSpecSections(f: AbapSpecFacts, verified: Record<string, stri
       { field: 'Created', value: f.created }, { field: 'Last changed', value: f.changed }, { field: 'Source lines', value: f.units.reduce((a, u) => a + u.lines, 0) },
       { field: 'Transaction codes', value: f.tcodes.join(', ') || 'None' }, { field: 'Function modules called', value: f.functions.map(x => x.name).join(', ') || '—' },
       { field: 'Transports', value: f.transports.map(t => t.trkorr).join(', ') || '—' }
-    ], note: 'Read live from PROGDIR, TRDIRT, TADIR, TSTC, E070/E071 and the ADT source.' },
+    ], note: f.origin?.repository || 'Read live from PROGDIR, TRDIRT, TADIR, TSTC, E070/E071 and the ADT source.' },
     { title: 'Database Tables Used', columns: cols(['table', 'Table'], ['description', 'Description'], ['access', 'Access'], ['simplification', 'S/4HANA Simplification']), rows: f.tables, note: 'From the where-used index D010TAB; access type from the real source statements.' },
     { title: 'S/4HANA Standard Functionality — Live Verification', columns: cols(['type', 'Type'], ['name', 'Standard Object'], ['exists', 'Exists in This System'], ['systemText', 'System Description'], ['fit', 'Coverage']), rows: verified, note: 'Candidates proposed by the AI from the program logic; each one was looked up live (TSTC, TFDIR, DDDDLSRC, SEOCLASS, DD02L).' }
   ];
@@ -1235,13 +1251,20 @@ export async function apiReleaseStates(objs: { name: string; type: string }[]): 
   return out;
 }
 
-export async function collectModernizationEvidence(f: AbapSpecFacts, verified: Record<string, string>[]): Promise<ModernizationEvidence> {
+export type ModernizationLookups = {
+  releaseStates: (objs: { name: string; type: string }[]) => Promise<Map<string, ApiReleaseInfo>>;
+  duplicates: (title: string) => Promise<{ NAME: string; TEXT: string }[]>;
+  usageMonitoring: string;
+};
+export async function collectModernizationEvidence(f: AbapSpecFacts, verified: Record<string, string>[], lookups?: ModernizationLookups): Promise<ModernizationEvidence> {
   const sapTableNames = f.tables.filter(t => !isCustomName(t.table)).map(t => t.table);
   const sapFms = f.functions.filter(x => !isCustomName(x.name)).map(x => x.name);
   const sapClasses = f.classes.filter(c => !isCustomName(c));
   const [release, dup] = await Promise.all([
-    apiReleaseStates([...sapTableNames.map(name => ({ name, type: 'TABL' })), ...sapFms.map(name => ({ name, type: 'FUNC' })), ...sapClasses.map(name => ({ name, type: 'CLAS' }))]),
-    f.title ? q(`SELECT NAME, TEXT FROM TRDIRT WHERE SPRSL = 'E' AND TEXT = '${f.title.replace(/'/g, "''")}' AND ( NAME LIKE 'Z%' OR NAME LIKE 'Y%' )`, 50) : Promise.resolve({ rows: [], total: 0 } as Q)
+    (lookups?.releaseStates || apiReleaseStates)([...sapTableNames.map(name => ({ name, type: 'TABL' })), ...sapFms.map(name => ({ name, type: 'FUNC' })), ...sapClasses.map(name => ({ name, type: 'CLAS' }))]),
+    !f.title ? Promise.resolve({ rows: [], total: 0 } as Q)
+      : lookups ? lookups.duplicates(f.title).then(rows => ({ rows, total: rows.length } as Q))
+      : q(`SELECT NAME, TEXT FROM TRDIRT WHERE SPRSL = 'E' AND TEXT = '${f.title.replace(/'/g, "''")}' AND ( NAME LIKE 'Z%' OR NAME LIKE 'Y%' )`, 50)
   ]);
   const src = f.source;
   const count = (re: RegExp) => (src.match(re) || []).length;
@@ -1278,7 +1301,7 @@ export async function collectModernizationEvidence(f: AbapSpecFacts, verified: R
     usage: {
       tcodes: f.tcodes.join(', ') || 'None assigned', variants: f.variants, jobSteps: f.jobSteps, dumps30d: f.dumps.reduce((a, d) => a + (Number(d.count) || 0), 0),
       created: f.created, lastChanged: f.changed, transports: f.transports.length, lastTransport: f.transports[0] ? `${f.transports[0].trkorr} (${f.transports[0].date})` : 'None',
-      usageMonitoring: 'No usage-monitoring data (SCMON/SUSG) is collected in this system \u2014 execution frequency is To Be Validated.'
+      usageMonitoring: lookups?.usageMonitoring || 'No usage-monitoring data (SCMON/SUSG) is collected in this system \u2014 execution frequency is To Be Validated.'
     },
     duplicates: dup.rows.filter(x => x.NAME !== f.name).map(x => ({ name: x.NAME, title: x.TEXT })),
     standardCandidates: verified

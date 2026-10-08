@@ -95,6 +95,25 @@ export const soapEccRfcTableReader: LiveSapTableReader = request => {
   return { rows, fields: meta, executionLatencyMs: Date.now() - startedAt, eccHost: process.env.SAP_ECC_HOST || '' } satisfies LiveSapTableRead;
 };
 
+/** Live ABAP source of a program/include via RPY_PROGRAM_READ (ECC has no ADT); null when the object has no source. */
+export function eccReadAbapSource(program: string): { source: string; info: Record<string, string> } | null {
+  if (eccConnector() !== 'soap') throw new Error('[LIVE SAP REQUIRED] Reading ABAP source from ECC requires SAP_ECC_CONNECTOR=soap (RPY_PROGRAM_READ over /sap/bc/soap/rfc).');
+  const state = eccLogonState();
+  if (state.blocked) throw new Error(`[LIVE SAP REQUIRED] ECC logon is paused after a failed logon (${state.reason}).`);
+  let xml: string;
+  try {
+    xml = soapCall('RPY_PROGRAM_READ', `<PROGRAM_NAME>${xmlEscape(program.toUpperCase())}</PROGRAM_NAME><WITH_LOWERCASE>X</WITH_LOWERCASE><ONLY_SOURCE>X</ONLY_SOURCE><INCLUDE_TAB></INCLUDE_TAB><SOURCE></SOURCE><SOURCE_EXTENDED></SOURCE_EXTENDED><TEXTELEMENTS></TEXTELEMENTS>`);
+  } catch (e: any) {
+    if (/NOT_FOUND|CANCELLED/i.test(String(e?.message))) return null;
+    throw e;
+  }
+  const lines = items(xml, 'SOURCE_EXTENDED').map(it => tag(it, 'LINE'));
+  if (!lines.length) return null;
+  const infoXml = (xml.match(/<PROG_INF>([\s\S]*?)<\/PROG_INF>/) || [, ''])[1];
+  const info = Object.fromEntries([...infoXml.matchAll(/<([A-Z_]+)>([^<]*)<\/\1>/g)].map(m => [m[1], xmlDecode(m[2]).trim()]));
+  return { source: lines.join('\n'), info };
+}
+
 const fittingFieldsCache = new Map<string, string[]>();
 // RFC_READ_TABLE rows are limited to 512 characters: the table's own DD03L fields, in table order, up to that width.
 function fieldsFittingRowBuffer(table: string, client: string, transport: LiveSapTableReader): string[] {

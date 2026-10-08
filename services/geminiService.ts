@@ -29,7 +29,7 @@ import { UPDATE_TARGETS, fetchEntityMeta, toODataValue, readLiveRecord, register
 import { buildKpiDashboard } from "./kpiDashboardService";
 import { buildPopulationKpiDashboard, attachCompleteDatasetMeta } from "./kpiPopulationService";
 import { classifyScenarioIntent, runScenario, SCENARIO_AGENT } from "./scenarioLiveService";
-import { classifyAbapLiveIntent, buildAbapLiveReport, classifyAbapCodeGenTarget, pickAbapCodeGenTarget, validateGeneratedAbapCode, classifyAbapSpecRequest, collectAbapSpecFacts, verifyStandardCandidates, renderAbapSpecDocument, abapSpecSections, type AbapSection, type AbapSpecNarrative, type AbapSpecFacts, collectModernizationEvidence, apiReleaseStates, renderModernizationSection, insertModernizationSection, decorateAbapSpecDocument, sanitizeFlowPlan, type FlowPlan, MODERNIZATION_AREAS, type ModernizationPlan } from "./abapLiveDataService";
+import { classifyAbapLiveIntent, buildAbapLiveReport, classifyAbapCodeGenTarget, pickAbapCodeGenTarget, validateGeneratedAbapCode, classifyAbapSpecRequest, collectAbapSpecFacts, verifyStandardCandidates, renderAbapSpecDocument, abapSpecSections, type AbapSection, type AbapSpecNarrative, type AbapSpecFacts, collectModernizationEvidence, apiReleaseStates, renderModernizationSection, insertModernizationSection, decorateAbapSpecDocument, sanitizeFlowPlan, type FlowPlan, MODERNIZATION_AREAS, type ModernizationPlan, type AbapStandardCandidate, type ModernizationLookups } from "./abapLiveDataService";
 import { ProcessMiningService } from "./processMiningService";
 import { basisAdminService } from "./basisAdminService";
 import { ppAdminService } from "./ppAdminService";
@@ -11018,11 +11018,12 @@ async function generateAbapFlowPlan(facts: AbapSpecFacts, narrative: AbapSpecNar
 // The existing document is kept byte-for-byte; on any failure it is returned unchanged.
 async function addAbapModernizationRecommendations(
   query: string, facts: AbapSpecFacts, narrative: AbapSpecNarrative | null, verified: Record<string, string>[], html: string,
-  onAgentUpdate?: (agent: string, action: string) => void
+  onAgentUpdate?: (agent: string, action: string) => void,
+  ecc?: { lookups: ModernizationLookups; verify: (c: AbapStandardCandidate[]) => Promise<Record<string, string>[]> }
 ): Promise<{ html: string; summary: string }> {
   try {
     onAgentUpdate?.(AGENTS.ABAP_LIVE_AGENT.name, 'Checking API release states, custom dependencies and usage indicators for Fit-to-Standard and Clean Core...');
-    const evidence = await collectModernizationEvidence(facts, verified);
+    const evidence = await collectModernizationEvidence(facts, verified, ecc?.lookups);
     let plan: ModernizationPlan | null = null;
     try {
       onAgentUpdate?.(AGENTS.ABAP_LIVE_AGENT.name, 'Deriving Fit-to-Standard, Clean Core, BTP, in-app extension, refactor and retirement recommendations from the evidence...');
@@ -11050,8 +11051,8 @@ async function addAbapModernizationRecommendations(
     }
     const named = (plan?.namedObjects || []).filter(o => o?.name && o?.type).slice(0, 30);
     const [checked, release] = await Promise.all([
-      verifyStandardCandidates(named),
-      apiReleaseStates(named.filter(o => !['FIORI_APP', 'BTP_SERVICE'].includes(o.type)).map(o => ({ name: o.name, type: o.type })))
+      (ecc?.verify || verifyStandardCandidates)(named),
+      (ecc?.lookups.releaseStates || apiReleaseStates)(named.filter(o => !['FIORI_APP', 'BTP_SERVICE'].includes(o.type)).map(o => ({ name: o.name, type: o.type })))
     ]);
     const objectChecks = checked.map(c => ({
       ...c,
@@ -11068,6 +11069,61 @@ async function addAbapModernizationRecommendations(
     console.error('[ABAP MODERNIZATION SECTION ERROR]', e?.message || e);
     return { html, summary: '' };
   }
+}
+
+// Technical/functional specification (Word) of a named ABAP object from its live source and repository:
+// S/4HANA via ADT + SQL, ECC via RFC (RPY_PROGRAM_READ + RFC_READ_TABLE).
+async function buildAbapSpecAnswer(query: string, target: string, ecc: boolean, onAgentUpdate?: (agent: string, action: string) => void): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const eccSpec = ecc ? await import('./eccAbapSpecService') : null;
+  const systemName = ecc ? `SAP ECC system (${process.env.SAP_ECC_SYSID || 'ECC'}, client ${process.env.SAP_ECC_CLIENT || ''})` : 'S/4HANA system';
+  onAgentUpdate?.('Intent + Entity Resolution', `Matched ABAP specification document intent for ${target}.`);
+  onAgentUpdate?.(AGENTS.ABAP_LIVE_AGENT.name, `Reading live source, data dictionary usage and transports of ${target} from the ${systemName}...`);
+  const facts = eccSpec ? eccSpec.collectEccAbapSpecFacts(target) : await collectAbapSpecFacts(target);
+  if (!facts) {
+    return { text: `No active program, class or function group named ${target} with readable source exists in the connected ${systemName}, so no specification could be prepared. Check the exact object name.`, toolResults: [] };
+  }
+  onAgentUpdate?.(AGENTS.ABAP_LIVE_AGENT.name, 'Deriving functional narrative and S/4HANA standard coverage from the real source...');
+  let narrative: AbapSpecNarrative | null = null;
+  try {
+    const factSummary = { ...facts, source: undefined, selects: facts.selects.map(s => ({ unit: s.unit, line: s.line, tables: s.tables, where: s.where, issues: s.issues })) };
+    const resp = await generateContentWithFallback({
+      model: 'gemini-3.1-flash-lite',
+      contents: [{ role: 'user', parts: [{ text: `User request: "${query}"\n\nLive repository facts (JSON):\n${JSON.stringify(factSummary).slice(0, 20000)}\n\nReal ABAP source read live:\n${facts.source.slice(0, 40000)}` }] }],
+      config: {
+        responseMimeType: 'application/json',
+        systemInstruction: `You are a senior SAP S/4HANA solution architect and ABAP expert writing a functional and technical specification for an existing custom program${ecc ? ' that runs in SAP ECC 6.0 and is assessed for the move to S/4HANA' : ''}. Use ONLY the real source and live facts provided; never invent fields, tables, routines or behaviour that are not in the source. Return JSON with keys: purpose (string), businessProcess (string), scope (string), inputs (array of {name, description} for each real selection-screen field), outputs (string[]), processingSteps (string[] in business language, in execution order), businessRules (string[]), errorHandling (string[]), assumptions (string[] including open points the code leaves unclear), technicalFlow (string[] naming the real routines, BAPIs/function modules and tables in order), s4Standard ({verdict: one of "Fully covered by S/4HANA standard", "Partially covered by S/4HANA standard", "Not covered by S/4HANA standard", explanation: string, candidates: array of {type: one of TCODE|BAPI|FM|CDS|CLASS|TABLE|FIORI_APP, name: exact technical name, description, fit: how it covers or does not cover the requirement}}), recommendation (string: keep, retire in favour of standard, or redesign, with reasons). Propose only real SAP standard objects you are confident exist in S/4HANA; they will be verified against the live system.`
+      }
+    });
+    const raw = (resp.text || '').trim();
+    narrative = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+  } catch (e: any) {
+    console.error('[ABAP SPEC NARRATIVE ERROR]', e?.message || e);
+  }
+  const candidates = (narrative?.s4Standard?.candidates || []).filter(c => c?.name && c?.type).slice(0, 25);
+  const verify = eccSpec ? async (c: AbapStandardCandidate[]) => eccSpec.verifyEccStandardCandidates(c) : verifyStandardCandidates;
+  const verified = await verify(candidates);
+  const html = renderAbapSpecDocument(facts, narrative, verified);
+  const found = verified.filter(v => v.exists === 'Yes');
+  const lines = facts.units.reduce((a, u) => a + u.lines, 0);
+  const specText = `Technical and functional specification for ${facts.name}${facts.title ? ` ("${facts.title}")` : ''} has been prepared from its live source (${lines} lines), ${facts.tables.length} database tables, ${facts.functions.length} function module/BAPI call(s) and ${facts.transports.length} transport(s). Download the Word document below.\n\n**S/4HANA standard functionality:** ${narrative?.s4Standard?.verdict || 'not determined'}. ${narrative?.s4Standard?.explanation || ''}${found.length ? ` Standard objects confirmed to exist in this system: ${found.map(v => `${v.name} (${v.type}${v.systemText ? ` – ${v.systemText}` : ''})`).join(', ')}.` : ''}${verified.some(v => v.exists === 'No') ? ` Not found in this system: ${verified.filter(v => v.exists === 'No').map(v => v.name).join(', ')}.` : ''}${facts.simplification.length ? `\n\n**S/4HANA simplification impact:** ${facts.simplification.map(s => `${s.table} – ${s.impact}`).join('; ')}.` : ''}${narrative?.recommendation ? `\n\n**Recommendation:** ${narrative.recommendation}` : ''}`;
+  const [modernized, flowPlan] = await Promise.all([
+    addAbapModernizationRecommendations(query, facts, narrative, verified, html, onAgentUpdate, eccSpec ? { lookups: eccSpec.eccModernizationLookups, verify } : undefined),
+    generateAbapFlowPlan(facts, narrative)
+  ]);
+  let specDoc = modernized.html;
+  try {
+    specDoc = decorateAbapSpecDocument(modernized.html, facts, narrative, flowPlan);
+  } catch (e: any) {
+    console.error('[ABAP SPEC FLOW DIAGRAM ERROR]', e?.message || e);
+  }
+  const text = `${specText}${modernized.summary ? `\n\n**Fit-to-Standard & S/4HANA modernization (added to the document):** ${modernized.summary}` : ''}`;
+  return {
+    text,
+    toolResults: [
+      { type: 'download_doc', toolName: 'abapSpecDocument', agentName: AGENTS.ABAP_LIVE_AGENT.name, data: { content: specDoc, filename: `${facts.name}_Technical_Functional_Specification.doc` } } as ToolResult,
+      ...abapSpecSections(facts, verified).map(abapSectionToolResult)
+    ]
+  };
 }
 
 // Adds a live repository check (tables, fields, classes, function modules) of an AI code proposal.
@@ -14446,6 +14502,14 @@ export async function processSapQuery(
 ): Promise<{ text: string; toolResults: ToolResult[] }> {
   // ECC forecasts: projected from live ECC history (the S/4 forecast builders read S/4 OData only).
   if (backendTarget === 'ECC' && !(images && images.length > 0)) {
+    const specTarget = classifyAbapSpecRequest(normalizeSdPrompt(query), query);
+    if (specTarget) {
+      try {
+        return await buildAbapSpecAnswer(query, specTarget, true, onAgentUpdate);
+      } catch (e: any) {
+        return { text: `The specification for ${specTarget} could not be prepared from live SAP ECC data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`, toolResults: [] };
+      }
+    }
     const { isEccForecastQuestion, isEccDemandQuestion, buildEccSalesForecast, buildEccDemandForecast } = await import('./eccForecastService');
     if (isEccForecastQuestion(query)) {
       try {
@@ -14860,55 +14924,9 @@ async function processSapQueryCore(
     // Technical/functional specification (Word) for a named ABAP object, built from its live source and repository data.
     const abapSpecTarget = backendTarget !== 'ECC' && !images?.length ? classifyAbapSpecRequest(normalizedForReport, query) : null;
     if (abapSpecTarget) {
-      onAgentUpdate?.('Intent + Entity Resolution', `Matched ABAP specification document intent for ${abapSpecTarget}.`);
-      onAgentUpdate?.(AGENTS.ABAP_LIVE_AGENT.name, `Reading live source, data dictionary usage and transports of ${abapSpecTarget}...`);
-      const facts = await collectAbapSpecFacts(abapSpecTarget);
-      if (!facts) {
-        emitClosingPipelineStages();
-        return { text: `No active program, class or function group named ${abapSpecTarget} with readable source exists in the connected S/4HANA system, so no specification could be prepared. Check the exact object name.`, toolResults: [] };
-      }
-      onAgentUpdate?.(AGENTS.ABAP_LIVE_AGENT.name, 'Deriving functional narrative and S/4HANA standard coverage from the real source...');
-      let narrative: AbapSpecNarrative | null = null;
-      try {
-        const factSummary = { ...facts, source: undefined, selects: facts.selects.map(s => ({ unit: s.unit, line: s.line, tables: s.tables, where: s.where, issues: s.issues })) };
-        const resp = await generateContentWithFallback({
-          model: 'gemini-3.1-flash-lite',
-          contents: [{ role: 'user', parts: [{ text: `User request: "${query}"\n\nLive repository facts (JSON):\n${JSON.stringify(factSummary).slice(0, 20000)}\n\nReal ABAP source read live:\n${facts.source.slice(0, 40000)}` }] }],
-          config: {
-            responseMimeType: 'application/json',
-            systemInstruction: 'You are a senior SAP S/4HANA solution architect and ABAP expert writing a functional and technical specification for an existing custom program. Use ONLY the real source and live facts provided; never invent fields, tables, routines or behaviour that are not in the source. Return JSON with keys: purpose (string), businessProcess (string), scope (string), inputs (array of {name, description} for each real selection-screen field), outputs (string[]), processingSteps (string[] in business language, in execution order), businessRules (string[]), errorHandling (string[]), assumptions (string[] including open points the code leaves unclear), technicalFlow (string[] naming the real routines, BAPIs/function modules and tables in order), s4Standard ({verdict: one of "Fully covered by S/4HANA standard", "Partially covered by S/4HANA standard", "Not covered by S/4HANA standard", explanation: string, candidates: array of {type: one of TCODE|BAPI|FM|CDS|CLASS|TABLE|FIORI_APP, name: exact technical name, description, fit: how it covers or does not cover the requirement}}), recommendation (string: keep, retire in favour of standard, or redesign, with reasons). Propose only real SAP standard objects you are confident exist in S/4HANA; they will be verified against the live system.'
-          }
-        });
-        const raw = (resp.text || '').trim();
-        narrative = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
-      } catch (e: any) {
-        console.error('[ABAP SPEC NARRATIVE ERROR]', e?.message || e);
-      }
-      const candidates = (narrative?.s4Standard?.candidates || []).filter(c => c?.name && c?.type).slice(0, 25);
-      const verified = await verifyStandardCandidates(candidates);
-      const html = renderAbapSpecDocument(facts, narrative, verified);
-      const found = verified.filter(v => v.exists === 'Yes');
-      const lines = facts.units.reduce((a, u) => a + u.lines, 0);
-      const specText = `Technical and functional specification for ${facts.name}${facts.title ? ` ("${facts.title}")` : ''} has been prepared from its live source (${lines} lines), ${facts.tables.length} database tables, ${facts.functions.length} function module/BAPI call(s) and ${facts.transports.length} transport(s). Download the Word document below.\n\n**S/4HANA standard functionality:** ${narrative?.s4Standard?.verdict || 'not determined'}. ${narrative?.s4Standard?.explanation || ''}${found.length ? ` Standard objects confirmed to exist in this system: ${found.map(v => `${v.name} (${v.type}${v.systemText ? ` – ${v.systemText}` : ''})`).join(', ')}.` : ''}${verified.some(v => v.exists === 'No') ? ` Not found in this system: ${verified.filter(v => v.exists === 'No').map(v => v.name).join(', ')}.` : ''}${facts.simplification.length ? `\n\n**S/4HANA simplification impact:** ${facts.simplification.map(s => `${s.table} – ${s.impact}`).join('; ')}.` : ''}${narrative?.recommendation ? `\n\n**Recommendation:** ${narrative.recommendation}` : ''}`;
-      const [modernized, flowPlan] = await Promise.all([
-        addAbapModernizationRecommendations(query, facts, narrative, verified, html, onAgentUpdate),
-        generateAbapFlowPlan(facts, narrative)
-      ]);
-      let specDoc = modernized.html;
-      try {
-        specDoc = decorateAbapSpecDocument(modernized.html, facts, narrative, flowPlan);
-      } catch (e: any) {
-        console.error('[ABAP SPEC FLOW DIAGRAM ERROR]', e?.message || e);
-      }
-      const text = `${specText}${modernized.summary ? `\n\n**Fit-to-Standard & S/4HANA modernization (added to the document):** ${modernized.summary}` : ''}`;
+      const spec = await buildAbapSpecAnswer(query, abapSpecTarget, false, onAgentUpdate);
       emitClosingPipelineStages();
-      return {
-        text,
-        toolResults: [
-          { type: 'download_doc', toolName: 'abapSpecDocument', agentName: AGENTS.ABAP_LIVE_AGENT.name, data: { content: specDoc, filename: `${facts.name}_Technical_Functional_Specification.doc` } } as ToolResult,
-          ...abapSpecSections(facts, verified).map(abapSectionToolResult)
-        ]
-      };
+      return spec;
     }
 
     // "Convert this program / generate tests for this class" with nothing named or pasted: ground the
