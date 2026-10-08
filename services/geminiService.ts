@@ -14508,6 +14508,24 @@ export async function processSapQuery(
   images?: { name: string; type: string; data: string }[],
   backendTarget: SapBackendTarget = 'BOTH'
 ): Promise<{ text: string; toolResults: ToolResult[] }> {
+  // Sidebar "S/4 Migration Suite": read-only ECC discovery + S/4HANA target check -> Word assessment (any backend mode).
+  if (!(images && images.length > 0)) {
+    const mig = await import('./eccS4MigrationAssessmentService');
+    if (mig.isEccS4MigrationAssessmentRequest(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', 'Matched an ECC \u2192 S/4HANA migration assessment request.');
+      onAgentUpdate?.('Agent Router', 'Routed to the SAP ECC \u2192 S/4HANA Migration Assessment Agent (read-only discovery of the connected ECC).');
+      try {
+        const llm = async (systemInstruction: string, prompt: string, json?: boolean) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 16384, ...(json ? { responseMimeType: 'application/json' } : {}) } });
+          return (resp.text || '').trim();
+        };
+        return await mig.buildEccS4MigrationAssessment(query, llm, onAgentUpdate) as { text: string; toolResults: ToolResult[] };
+      } catch (e: any) {
+        const message = `The ECC \u2192 S/4HANA migration assessment could not be completed from live SAP data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccS4MigrationAssessment', agentName: 'SAP ECC \u2192 S/4HANA Migration Assessment Agent', data: { error: message } } as ToolResult] };
+      }
+    }
+  }
   // ECC forecasts: projected from live ECC history (the S/4 forecast builders read S/4 OData only).
   if (backendTarget === 'ECC' && !(images && images.length > 0)) {
     const specTarget = classifyAbapSpecRequest(normalizeSdPrompt(query), query);

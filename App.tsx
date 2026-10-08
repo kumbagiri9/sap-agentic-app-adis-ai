@@ -2170,7 +2170,7 @@ const App: React.FC = () => {
                   </div>
                   <div className="flex flex-col min-w-0">
                     <span className="text-[11px] font-black uppercase tracking-tight truncate">S/4 Migration Suite</span>
-                    <span className="text-[9px] text-indigo-300 font-bold">One-Click Upgrade Runbook (.docx)</span>
+                    <span className="text-[9px] text-indigo-300 font-bold">Live ECC → S/4HANA Assessment (Word)</span>
                   </div>
                 </button>
               </div>
