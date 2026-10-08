@@ -14533,6 +14533,22 @@ export async function processSapQuery(
         return { text: message, toolResults: [{ type: 'error', toolName: 'eccSystemLog', agentName: AGENTS.ECC_BASIS_AGENT.name, data: { error: message } }] };
       }
     }
+    const { classifyEccBasisIntent, buildEccBasisReport } = await import('./eccBasisLiveService');
+    const basisIntent = classifyEccBasisIntent(query);
+    if (basisIntent) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an ECC Basis administration question (${basisIntent}).`);
+      onAgentUpdate?.('Agent Router', `Routed to the ${AGENTS.ECC_BASIS_AGENT.name} (live ECC tables and monitoring functions, read-only).`);
+      try {
+        const llm = async (systemInstruction: string, prompt: string) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096 } });
+          return (resp.text || '').trim();
+        };
+        return await buildEccBasisReport(query, basisIntent, llm, onAgentUpdate);
+      } catch (e: any) {
+        const message = `This Basis question could not be answered from live SAP ECC data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccBasisLive', agentName: AGENTS.ECC_BASIS_AGENT.name, data: { error: message } }] };
+      }
+    }
     const { isEccForecastQuestion, isEccDemandQuestion, buildEccSalesForecast, buildEccDemandForecast } = await import('./eccForecastService');
     if (isEccForecastQuestion(query)) {
       try {

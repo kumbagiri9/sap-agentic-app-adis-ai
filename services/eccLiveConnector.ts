@@ -60,7 +60,7 @@ const xmlDecode = (s: string) => s.replace(/&#x([0-9a-f]+);/gi, (_, h) => String
 const items = (xml: string, table: string) => (xml.match(new RegExp(`<${table}>([\\s\\S]*?)</${table}>`)) || [, ''])[1].match(/<item>[\s\S]*?<\/item>/g) || [];
 const tag = (item: string, name: string) => { const m = item.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>|<${name}/>`)); return m ? xmlDecode(m[1] || '') : ''; };
 
-function soapCall(functionName: string, bodyXml: string): string {
+function soapCall(functionName: string, bodyXml: string, timeoutMs = 60_000): string {
   const sys = eccSystem();
   const base = sys.url.replace(/\/+$/, '');
   const client = sys.client || '';
@@ -69,9 +69,9 @@ function soapCall(functionName: string, bodyXml: string): string {
     url: `${base}/sap/bc/soap/rfc?sap-client=${encodeURIComponent(client)}&sap-language=${encodeURIComponent(sys.language || 'EN')}`,
     headers: { Authorization: 'Basic ' + Buffer.from(`${sys.user || ''}:${sys.password || ''}`).toString('base64'), 'Content-Type': 'text/xml; charset=utf-8', SOAPAction: `urn:sap-com:document:sap:rfc:functions:${functionName}` },
     body: envelope,
-    timeoutMs: 60_000
+    timeoutMs
   };
-  const run = spawnSync(process.execPath, ['-e', SOAP_CHILD], { input: JSON.stringify(payload), encoding: 'utf8', timeout: 70_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  const run = spawnSync(process.execPath, ['-e', SOAP_CHILD], { input: JSON.stringify(payload), encoding: 'utf8', timeout: timeoutMs + 10_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (run.error) throw new Error(`[LIVE SAP REQUIRED] SOAP-RFC call could not start: ${run.error.message}`);
   let res: { status?: number; body?: string; error?: string };
   try { res = JSON.parse(run.stdout); } catch { throw new Error(`[LIVE SAP REQUIRED] SOAP-RFC call failed: ${(run.stderr || '').slice(-300)}`); }
@@ -104,6 +104,16 @@ export const soapEccRfcTableReader: LiveSapTableReader = request => {
   });
   return { rows, fields: meta, executionLatencyMs: Date.now() - startedAt, eccHost: eccHostName() } satisfies LiveSapTableRead;
 };
+
+/** Large read-only RFC_READ_TABLE reads in one call; unindexed selections (e.g. TBTCO by planned date) can need well over 60 s on a cold DB cache. */
+export function eccReadTableBulk(table: string, fields: string[], options: string[], rowCount: number, timeoutMs = 240_000): Record<string, string>[] {
+  if (eccConnector() !== 'soap') return eccLiveTableReader({ table, fields, options, rowCount, rowSkip: 0, client: activeEccSystem()?.client || '' } as ReadRequest).rows as Record<string, string>[];
+  const state = eccLogonState();
+  if (state.blocked) throw new Error(`[LIVE SAP REQUIRED] ECC logon is paused after a failed logon (${state.reason}).`);
+  const xml = soapCall('RFC_READ_TABLE', `<QUERY_TABLE>${xmlEscape(table)}</QUERY_TABLE><DELIMITER>|</DELIMITER><ROWCOUNT>${rowCount}</ROWCOUNT><ROWSKIPS>0</ROWSKIPS><FIELDS>${fields.map(f => `<item><FIELDNAME>${xmlEscape(f)}</FIELDNAME></item>`).join('')}</FIELDS><OPTIONS>${options.map(o => `<item><TEXT>${xmlEscape(o)}</TEXT></item>`).join('')}</OPTIONS><DATA></DATA>`, timeoutMs);
+  const meta = items(xml, 'FIELDS').map(it => ({ name: tag(it, 'FIELDNAME').trim(), offset: Number(tag(it, 'OFFSET')) || 0, length: Number(tag(it, 'LENGTH')) || 0 }));
+  return items(xml, 'DATA').map(it => { const wa = tag(it, 'WA'); return Object.fromEntries(meta.map(f => [f.name, wa.substr(f.offset, f.length).trim()])); });
+}
 
 /** Live ABAP source of a program/include via RPY_PROGRAM_READ (ECC has no ADT); null when the object has no source. */
 export function eccReadAbapSource(program: string): { source: string; info: Record<string, string> } | null {
@@ -143,6 +153,25 @@ export function eccReadSystemLog(instance: string, from: string, to: string): Re
   const xml = soapReadOnlyCall('the system log (SM21)', 'RSLG_READ_SLG',
     `<IM_INSTANCENAME>${xmlEscape(instance)}</IM_INSTANCENAME><IM_FILTER_DATETIME_FROM>${xmlEscape(from)}</IM_FILTER_DATETIME_FROM><IM_FILTER_DATETIME_TO>${xmlEscape(to)}</IM_FILTER_DATETIME_TO><T_SYSLOG_ENTRIES></T_SYSLOG_ENTRIES>`);
   return items(xml, 'T_SYSLOG_ENTRIES').map(it => Object.fromEntries(SYSLOG_FIELDS.map(f => [f, tag(it, f)])));
+}
+
+// Monitoring functions that only read (SM50, SM12, ST03N, row counts, system date/time); nothing else may be called.
+const READ_ONLY_MONITOR_FUNCTIONS = new Set(['TH_WPINFO', 'ENQUEUE_READ', 'SWNC_COLLECTOR_GET_AGGREGATES', 'EM_GET_NUMBER_OF_ENTRIES', 'MSS_GET_SY_DATE_TIME']);
+/** Read-only monitoring RFC over SOAP: scalar exports plus the rows of the named tables. */
+export function eccReadOnlyMonitorCall(functionName: string, params: Record<string, string>, tables: string[] = [], tableInputs: Record<string, Record<string, string>[]> = {}): { scalars: Record<string, string>; tables: Record<string, Record<string, string>[]> } {
+  if (!READ_ONLY_MONITOR_FUNCTIONS.has(functionName)) throw new Error(`[LIVE SAP REQUIRED] ${functionName} is not an allowed read-only monitoring function.`);
+  const inputs = Object.entries(tableInputs).map(([t, rows]) => `<${t}>${rows.map(r => `<item>${Object.entries(r).map(([k, v]) => `<${k}>${xmlEscape(v)}</${k}>`).join('')}</item>`).join('')}</${t}>`).join('');
+  const body = Object.entries(params).map(([k, v]) => `<${k}>${xmlEscape(v)}</${k}>`).join('') + inputs + tables.filter(t => !(t in params) && !(t in tableInputs)).map(t => `<${t}></${t}>`).join('');
+  const xml = soapReadOnlyCall(functionName, functionName, body);
+  const out: Record<string, Record<string, string>[]> = {};
+  let rest = xml;
+  for (const t of tables) {
+    out[t] = items(xml, t).map(it => Object.fromEntries([...it.matchAll(/<([A-Z0-9_]+)>([^<]*)<\/\1>|<([A-Z0-9_]+)\/>/g)].map(m => [m[1] || m[3], xmlDecode(m[2] || '')])));
+    rest = rest.replace(new RegExp(`<${t}>[\\s\\S]*?</${t}>`), '');
+  }
+  const resp = (rest.match(/\.Response[^>]*>([\s\S]*?)<\/rfc:/) || [, ''])[1];
+  const scalars = Object.fromEntries([...resp.matchAll(/<([A-Z0-9_]+)>([^<]*)<\/\1>/g)].map(m => [m[1], xmlDecode(m[2])]));
+  return { scalars, tables: out };
 }
 
 const fittingFieldsCache = new Map<string, string[]>();

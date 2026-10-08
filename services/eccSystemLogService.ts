@@ -73,15 +73,15 @@ function splitData(type: string, raw: string): { text: string; location: string 
   return { text: raw, location: '' };
 }
 
-export async function buildEccSystemLogReport(query: string, llm: Llm, onAgentUpdate?: (agent: string, action: string) => void, agent = 'SAP ECC Basis System Admin AI Agent'): Promise<{ text: string; toolResults: any[] }> {
+export type SysLogRow = { TIME: string; INSTANCE: string; CLIENT: string; USER: string; TCODE: string; PROGRAM: string; MSGID: string; CLASS: string; RATING: string; MESSAGE: string; LOCATION: string; LEVEL: 'error' | 'warning' | 'other' };
+export type SysLogData = { sysLabel: string; period: { from: string; to: string; label: string }; instances: string[]; recordsRead: number; covered: string; entries: SysLogRow[] };
+
+/** All SM21 entries of the requested period (live RSLG_READ_SLG), formatted like SM21 and classified error/warning/other. */
+export async function collectEccSystemLog(query: string, onAgentUpdate?: (agent: string, action: string) => void, agent = 'SAP ECC Basis System Admin AI Agent'): Promise<SysLogData> {
   const sys = activeEccSystem();
   const sid = (await eccLiveSystemInfo())?.RFCSYSID || sys?.sysId || '';
   const sysLabel = `SAP ECC ${sid}${sys?.client ? ` (client ${sys.client})` : ''}`.replace(/\s+/g, ' ').trim();
   const period = periodOf(query);
-  const q = query.toLowerCase();
-  const wantsErrors = /\b(errors?|problems?|fail(ed|ures?)?|critical|issues?|dumps?|abort(ed)?|cancel(l?ed)?|terminat\w*|red)\b/.test(q);
-  const wantsWarnings = /\bwarnings?\b/.test(q);
-  const severity = wantsErrors && wantsWarnings ? 'errors and warnings' : wantsErrors ? 'errors' : wantsWarnings ? 'warnings' : 'all entries';
 
   onAgentUpdate?.(agent, 'Reading the application server list (SM51, TH_SERVER_LIST)...');
   const instances = eccServerInstances();
@@ -126,8 +126,6 @@ export async function buildEccSystemLogReport(query: string, llm: Llm, onAgentUp
 
   const isError = (d?: Row) => !!d && (d.CLASID === 'K' || d.CLASID === 'T' || /^R/.test(d.MONBEW || ''));
   const isWarning = (d?: Row) => !!d && (d.CLASID === 'W' || /^Y/.test(d.MONBEW || ''));
-  const keep = (d?: Row) => severity === 'all entries' ? true
-    : severity === 'errors' ? isError(d) : severity === 'warnings' ? isWarning(d) : isError(d) || isWarning(d);
 
   // Messages whose text is only '$' are continuation lines (SM21 shows them under the entry before them).
   const merged: (typeof entries[number] & { extra: string[] })[] = [];
@@ -145,10 +143,11 @@ export async function buildEccSystemLogReport(query: string, llm: Llm, onAgentUp
   }
 
   const stamps = raw.map(r => (r.SLGDATTIM || '').trim()).filter(Boolean).sort();
-  const rows = merged.filter(e => keep(defs.get(e.id))).map(e => {
+  const entriesOut: SysLogRow[] = merged.map(e => {
     const d = defs.get(e.id);
     const { text, location } = splitData(e.type, e.r.SLGDATA || '');
     return {
+      LEVEL: isError(d) ? 'error' as const : isWarning(d) ? 'warning' as const : 'other' as const,
       TIME: fmtStamp((e.r.SLGDATTIM || '').trim()),
       INSTANCE: e.r.INSTANCE,
       CLIENT: (e.r.SLGMAND || '').trim(),
@@ -162,8 +161,12 @@ export async function buildEccSystemLogReport(query: string, llm: Llm, onAgentUp
       LOCATION: location
     };
   }).sort((a, b) => b.TIME.localeCompare(a.TIME));
+  const covered = stamps.length ? `${fmtStamp(stamps[0])} to ${fmtStamp(stamps[stamps.length - 1])}` : 'no entries';
+  return { sysLabel, period, instances, recordsRead: raw.length, covered, entries: entriesOut };
+}
 
-  // One line per message ID: how often, when first/last, which users and an example text.
+/** One line per message ID: how often, when first/last, which users and the latest text. */
+export function groupSysLog(rows: SysLogRow[]) {
   const groups = new Map<string, { MSGID: string; CLASS: string; RATING: string; MESSAGE: string; COUNT: number; FIRST: string; LAST: string; users: Map<string, number>; clients: Set<string> }>();
   for (const r of rows) {
     const g = groups.get(r.MSGID) || { MSGID: r.MSGID, CLASS: r.CLASS, RATING: r.RATING, MESSAGE: r.MESSAGE, COUNT: 0, FIRST: r.TIME, LAST: r.TIME, users: new Map(), clients: new Set() };
@@ -174,13 +177,24 @@ export async function buildEccSystemLogReport(query: string, llm: Llm, onAgentUp
     if (r.CLIENT) g.clients.add(r.CLIENT);
     groups.set(r.MSGID, g);
   }
-  const grouped = [...groups.values()].sort((a, b) => b.COUNT - a.COUNT).map(g => ({
+  return [...groups.values()].sort((a, b) => b.COUNT - a.COUNT).map(g => ({
     MSGID: g.MSGID, CLASS: g.CLASS, RATING: g.RATING, COUNT: g.COUNT, FIRST: g.FIRST, LAST: g.LAST,
     USERS: [...g.users.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([u, n]) => `${u} (${n})`).join(', '),
     CLIENTS: [...g.clients].join(', '), MESSAGE: g.MESSAGE
   }));
+}
 
-  const covered = stamps.length ? `${fmtStamp(stamps[0])} to ${fmtStamp(stamps[stamps.length - 1])}` : 'no entries';
+export async function buildEccSystemLogReport(query: string, llm: Llm, onAgentUpdate?: (agent: string, action: string) => void, agent = 'SAP ECC Basis System Admin AI Agent'): Promise<{ text: string; toolResults: any[] }> {
+  const q = query.toLowerCase();
+  const wantsErrors = /\b(errors?|problems?|fail(ed|ures?)?|critical|issues?|dumps?|abort(ed)?|cancel(l?ed)?|terminat\w*|red)\b/.test(q);
+  const wantsWarnings = /\bwarnings?\b/.test(q);
+  const severity = wantsErrors && wantsWarnings ? 'errors and warnings' : wantsErrors ? 'errors' : wantsWarnings ? 'warnings' : 'all entries';
+  const { sysLabel, period, instances, recordsRead, covered, entries } = await collectEccSystemLog(query, onAgentUpdate, agent);
+  const raw = { length: recordsRead };
+  const rows = entries.filter(e => severity === 'all entries' ? true
+    : severity === 'errors' ? e.LEVEL === 'error' : severity === 'warnings' ? e.LEVEL === 'warning' : e.LEVEL !== 'other');
+  const grouped = groupSysLog(rows);
+
   const note = `Live ${sysLabel} system log (SM21) read just now with RSLG_READ_SLG on ${instances.join(', ')} for ${period.label}; the log returned ${raw.length.toLocaleString('en-US')} records covering ${covered} (server time). Message texts, problem classes (TSL2T) and ratings (TSL7T) are the definitions maintained in TSL1D/TSL1T. ${severity === 'errors' ? 'Errors = problem class K (SAP Web AS problem) or T (transaction problem), or rated red.' : severity === 'warnings' ? 'Warnings = problem class W or rated yellow.' : ''}`.trim();
   const sameIds = new Set(rows.map(r => r.MSGID)).size;
 
