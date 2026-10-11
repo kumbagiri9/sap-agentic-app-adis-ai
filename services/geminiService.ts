@@ -14599,6 +14599,22 @@ export async function processSapQuery(
         return { text: message, toolResults: [{ type: 'error', toolName: 'eccFiLive', agentName: 'SAP ECC FI Live Agent', data: { error: message } }] };
       }
     }
+    const { classifyEccWmIntent, buildEccWmReport } = await import('./eccWmLiveService');
+    const wmIntent = classifyEccWmIntent(query);
+    if (wmIntent) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an ECC Warehouse Management analysis question (${wmIntent}).`);
+      onAgentUpdate?.('Agent Router', 'Routed to the SAP ECC WM Live Agent (live ECC WM tables, read-only).');
+      try {
+        const llm = async (systemInstruction: string, prompt: string) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096 } });
+          return (resp.text || '').trim();
+        };
+        return await buildEccWmReport(query, wmIntent, llm, onAgentUpdate);
+      } catch (e: any) {
+        const message = `This WM question could not be answered from live SAP ECC data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccWmLive', agentName: 'SAP ECC WM Live Agent', data: { error: message } }] };
+      }
+    }
     const { isEccForecastQuestion, isEccDemandQuestion, buildEccSalesForecast, buildEccDemandForecast } = await import('./eccForecastService');
     if (isEccForecastQuestion(query)) {
       try {
