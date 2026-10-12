@@ -155,8 +155,8 @@ export function eccReadSystemLog(instance: string, from: string, to: string): Re
   return items(xml, 'T_SYSLOG_ENTRIES').map(it => Object.fromEntries(SYSLOG_FIELDS.map(f => [f, tag(it, f)])));
 }
 
-// Monitoring functions that only read (SM50, SM12, ST03N, row counts, system date/time); nothing else may be called.
-const READ_ONLY_MONITOR_FUNCTIONS = new Set(['TH_WPINFO', 'ENQUEUE_READ', 'SWNC_COLLECTOR_GET_AGGREGATES', 'EM_GET_NUMBER_OF_ENTRIES', 'MSS_GET_SY_DATE_TIME']);
+// Monitoring functions that only read (SM50, SM12, ST03N, row counts, system date/time, kernel release); nothing else may be called.
+const READ_ONLY_MONITOR_FUNCTIONS = new Set(['TH_WPINFO', 'ENQUEUE_READ', 'SWNC_COLLECTOR_GET_AGGREGATES', 'EM_GET_NUMBER_OF_ENTRIES', 'MSS_GET_SY_DATE_TIME', 'TH_SAPREL3']);
 /** Read-only monitoring RFC over SOAP: scalar exports plus the rows of the named tables. */
 export function eccReadOnlyMonitorCall(functionName: string, params: Record<string, string>, tables: string[] = [], tableInputs: Record<string, Record<string, string>[]> = {}): { scalars: Record<string, string>; tables: Record<string, Record<string, string>[]> } {
   if (!READ_ONLY_MONITOR_FUNCTIONS.has(functionName)) throw new Error(`[LIVE SAP REQUIRED] ${functionName} is not an allowed read-only monitoring function.`);

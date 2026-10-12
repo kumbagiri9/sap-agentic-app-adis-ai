@@ -19,7 +19,7 @@ export type EccBasisIntent =
   'JOBS_CURRENT' | 'JOBS_COMPARE' | 'JOB_EXPLAIN' | 'TRACE' | 'DUMPS_TODAY' | 'DUMPS_COMPARE' | 'DUMPS_QUALITY' | 'DUMPS_RFC' |
   'SYSLOG' | 'SYSLOG_COUNT' | 'WP_TOP' | 'LOCKS' | 'LOCK_TREND' | 'SPOOL_ANOMALIES' | 'SPOOL_EXCEPTIONS' | 'RFC_ATTENTION' |
   'TRANSPORT_PROBLEMS' | 'TRANSPORT_EVIDENCE' | 'PERFORMANCE' | 'PERF_ERROR' | 'APP_SERVER_RISK' | 'APP_SERVER_ACTIONS' |
-  'KPIS' | 'RCA' | 'EXEC_REPORT';
+  'KPIS' | 'RCA' | 'EXEC_REPORT' | 'KERNEL';
 
 /** Basis administration questions in ECC mode; null for everything else (business data keeps its existing routing). */
 export function classifyEccBasisIntent(query: string): EccBasisIntent | null {
@@ -27,6 +27,7 @@ export function classifyEccBasisIntent(query: string): EccBasisIntent | null {
   const has = (re: RegExp) => re.test(s);
   const jobs = has(/\bbackground jobs?\b|\bbatch jobs?\b|\bsm37\b/) || (has(/\bjobs?\b/) && has(/\b(abort\w*|cancel\w*|fail\w*|running|scheduled|released|delayed|blocked|status(es)?)\b/));
   const dumps = has(/\bshort dumps?\b|\bst22\b|\babap dumps?\b|\bruntime errors?\b/);
+  if ((has(/\bkern[ae]l\b|\bdisp\+work\b/) && !has(/\bbadis?\b|\bc-?calls?\b|\bkern[ae]l trace\b/)) || has(/\bsystem (details|info(rmation)?|version|release)\b|\babout (the )?ecc( system)?\b/)) return 'KERNEL';
   const basisWords = jobs || dumps || has(/\bbasis\b|\bwork process(es)?\b|\bspool\b|\brfc\b|\btransports?\b|\bapplication servers?\b|\bsystem logs?\b|\bsm(12|21|50|51|59|66)\b|\bsp0[12]\b|\bst0[236]n?\b|\bstms\b|\benqueue\b|\block entr(y|ies)\b|\blocks\b|system performance/);
   if (!basisWords) return null;
   if (has(/\bexecutive\b/) && has(/\b(basis|report)\b/)) return 'EXEC_REPORT';
@@ -743,6 +744,43 @@ async function appServers(c: Ctx, recommend: boolean): Promise<Built> {
   };
 }
 
+async function kernel(c: Ctx): Promise<Built> {
+  c.upd(AGENT, 'Reading the kernel release and patch level (TH_SAPREL3), system info (RFC_SYSTEM_INFO), instances (SM51) and software components (CVERS)...');
+  const info = await eccLiveSystemInfo();
+  const k = eccReadOnlyMonitorCall('TH_SAPREL3', {}).scalars;
+  let inst: string[] = []; let instNote = '';
+  try { inst = eccServerInstances(); } catch (e) { instNote = `Instance list not readable: ${errText(e)}`; }
+  const comps = readAll('CVERS', ['COMPONENT', 'RELEASE', 'EXTRELEASE', 'COMP_TYPE'], '').rows;
+  const rows = [
+    { ITEM: 'Kernel release', VALUE: k.KERN_REL || '', SOURCE: 'TH_SAPREL3-KERN_REL' },
+    { ITEM: 'Kernel patch level', VALUE: k.KERN_PATCHLEVEL || '', SOURCE: 'TH_SAPREL3-KERN_PATCHLEVEL' },
+    { ITEM: 'Kernel patch number', VALUE: k.KERN_PATCHNUMBER || '', SOURCE: 'TH_SAPREL3-KERN_PATCHNUMBER' },
+    { ITEM: 'Kernel support level', VALUE: k.KERN_SUPPORTLEVEL || '', SOURCE: 'TH_SAPREL3-KERN_SUPPORTLEVEL' },
+    { ITEM: 'Kernel source ID', VALUE: k.KERN_SOURCEID || '', SOURCE: 'TH_SAPREL3-KERN_SOURCEID' },
+    { ITEM: 'Kernel compiled on (platform)', VALUE: k.KERN_COMP_ON || '', SOURCE: 'TH_SAPREL3-KERN_COMP_ON' },
+    { ITEM: 'Kernel compile time', VALUE: k.KERN_COMP_TIME || '', SOURCE: 'TH_SAPREL3-KERN_COMP_TIME' },
+    { ITEM: 'Database library (DBSL)', VALUE: k.KERN_DBLIB || '', SOURCE: 'TH_SAPREL3-KERN_DBLIB' },
+    { ITEM: 'Kernel release (RFC)', VALUE: info?.RFCKERNRL || '', SOURCE: 'RFC_SYSTEM_INFO-RFCKERNRL' },
+    { ITEM: 'SAP release (SAP_BASIS)', VALUE: info?.RFCSAPRL || '', SOURCE: 'RFC_SYSTEM_INFO-RFCSAPRL' },
+    { ITEM: 'System ID', VALUE: info?.RFCSYSID || '', SOURCE: 'RFC_SYSTEM_INFO-RFCSYSID' },
+    { ITEM: 'Database system / host', VALUE: [info?.RFCDBSYS, info?.RFCDBHOST].filter(Boolean).join(' / '), SOURCE: 'RFC_SYSTEM_INFO-RFCDBSYS/RFCDBHOST' },
+    { ITEM: 'Operating system', VALUE: info?.RFCOPSYS || '', SOURCE: 'RFC_SYSTEM_INFO-RFCOPSYS' },
+    { ITEM: 'Application server (answered this call)', VALUE: [info?.RFCDEST, info?.RFCHOST].filter(Boolean).join(' on host ') , SOURCE: 'RFC_SYSTEM_INFO-RFCDEST/RFCHOST' },
+    { ITEM: 'Character set / Unicode code page', VALUE: info?.RFCCHARTYP || '', SOURCE: 'RFC_SYSTEM_INFO-RFCCHARTYP' },
+    { ITEM: 'Time zone offset (seconds from UTC)', VALUE: info?.RFCTZONE || '', SOURCE: 'RFC_SYSTEM_INFO-RFCTZONE' },
+    { ITEM: 'Application server instances', VALUE: inst.length ? `${inst.length}: ${inst.join(', ')}` : instNote, SOURCE: 'TH_SERVER_LIST (SM51)' }
+  ].filter(r => r.VALUE !== '');
+  const key = ['SAP_BASIS', 'SAP_ABA', 'SAP_APPL', 'SAP_HR', 'SAP_BW', 'EA-APPL', 'EA-FIN', 'SAP_FIN'];
+  const compRows = comps.map(r => ({ COMPONENT: r.COMPONENT, RELEASE: r.RELEASE, SUPPORT_PACKAGE: r.EXTRELEASE, TYPE: r.COMP_TYPE })).sort((a, b) => (key.includes(a.COMPONENT) ? key.indexOf(a.COMPONENT) : 99) - (key.includes(b.COMPONENT) ? key.indexOf(b.COMPONENT) : 99) || a.COMPONENT.localeCompare(b.COMPONENT));
+  return {
+    sections: [
+      { title: `ECC kernel details \u2014 ${c.sys}`, columns: [['ITEM', 'Item'], ['VALUE', 'Value'], ['SOURCE', 'ECC source']], rows, stats: [{ label: 'Kernel', value: `${k.KERN_REL || info?.RFCKERNRL || '?'} patch ${k.KERN_PATCHLEVEL || '?'}` }, { label: 'SAP_BASIS', value: info?.RFCSAPRL || '' }, { label: 'Database', value: info?.RFCDBSYS || '' }, { label: 'OS', value: info?.RFCOPSYS || '' }], note: `Live, read-only: TH_SAPREL3 (kernel of the application server that answered), RFC_SYSTEM_INFO via /sap/public/info, TH_SERVER_LIST. The latest kernel patch SAP has released is not stored in ECC and is not stated here (check SAP for Me / Software Download Center). ECC date ${fd(c.now.date)}.` },
+      { title: 'Installed software components (SPAM/SAINT \u2014 CVERS)', columns: [['COMPONENT', 'Component'], ['RELEASE', 'Release'], ['SUPPORT_PACKAGE', 'Support package level'], ['TYPE', 'Type']], rows: compRows, stats: [{ label: 'Components', value: fmt(compRows.length) }], note: 'Live CVERS.', pageSize: 25 }
+    ],
+    facts: { kernel: k, system_info: info, instances: inst, key_components: compRows.filter(r => key.includes(r.COMPONENT)), components_total: compRows.length }
+  };
+}
+
 function jobKpis(c: Ctx, days = 30) {
   const from = addDays(c.now.date, -(days - 1));
   c.upd(AGENT, `Reading ALL background jobs planned since ${fd(from)} (TBTCO) and table totals...`);
@@ -916,6 +954,7 @@ export async function buildEccBasisReport(query: string, intent: EccBasisIntent,
     : intent === 'APP_SERVER_ACTIONS' ? await appServers(c, true)
     : intent === 'KPIS' ? await kpis(c, false)
     : intent === 'RCA' ? await rca(c)
+    : intent === 'KERNEL' ? await kernel(c)
     : await kpis(c, true);
   upd(AGENT, 'Composing the answer from the live ECC evidence...');
   const text = await answer(c, built) || built.sections.map(s => `${s.title}: ${(s.stats || []).map(x => `${x.label} ${x.value}`).join(', ')}`).join('\n');

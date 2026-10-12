@@ -14615,6 +14615,22 @@ export async function processSapQuery(
         return { text: message, toolResults: [{ type: 'error', toolName: 'eccWmLive', agentName: 'SAP ECC WM Live Agent', data: { error: message } }] };
       }
     }
+    const { classifyEccPpIntent, buildEccPpReport } = await import('./eccPpLiveService');
+    const ppIntent = classifyEccPpIntent(query);
+    if (ppIntent) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an ECC Production Planning analysis question (${ppIntent}).`);
+      onAgentUpdate?.('Agent Router', 'Routed to the SAP ECC PP Live Agent (live ECC PP tables, read-only).');
+      try {
+        const llm = async (systemInstruction: string, prompt: string) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096 } });
+          return (resp.text || '').trim();
+        };
+        return await buildEccPpReport(query, ppIntent, llm, onAgentUpdate);
+      } catch (e: any) {
+        const message = `This PP question could not be answered from live SAP ECC data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccPpLive', agentName: 'SAP ECC PP Live Agent', data: { error: message } }] };
+      }
+    }
     const { isEccForecastQuestion, isEccDemandQuestion, buildEccSalesForecast, buildEccDemandForecast } = await import('./eccForecastService');
     if (isEccForecastQuestion(query)) {
       try {
