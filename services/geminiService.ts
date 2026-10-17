@@ -14510,6 +14510,21 @@ export async function processSapQuery(
 ): Promise<{ text: string; toolResults: ToolResult[] }> {
   // Sidebar "S/4 Migration Suite": read-only ECC discovery + S/4HANA target check -> Word assessment (any backend mode).
   if (!(images && images.length > 0)) {
+    const tc = await import('./eccS4MigrationTestCaseService');
+    if (tc.isEccS4MigrationTestCaseRequest(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', 'Matched an ECC \u2192 S/4HANA migration test-case request.');
+      onAgentUpdate?.('Agent Router', 'Routed to the SAP ECC \u2192 S/4HANA Migration Test Case Agent (read-only discovery of the connected ECC).');
+      try {
+        const llm = async (systemInstruction: string, prompt: string, json?: boolean) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096, ...(json ? { responseMimeType: 'application/json' } : {}) } });
+          return (resp.text || '').trim();
+        };
+        return await tc.buildEccS4MigrationTestCases(query, llm, onAgentUpdate) as { text: string; toolResults: ToolResult[] };
+      } catch (e: any) {
+        const message = `The ECC \u2192 S/4HANA migration test cases could not be generated from live SAP data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccS4MigrationTestCases', agentName: 'SAP ECC \u2192 S/4HANA Migration Test Case Agent', data: { error: message } } as ToolResult] };
+      }
+    }
     const mig = await import('./eccS4MigrationAssessmentService');
     if (mig.isEccS4MigrationAssessmentRequest(query)) {
       onAgentUpdate?.('Intent + Entity Resolution', 'Matched an ECC \u2192 S/4HANA migration assessment request.');
@@ -14615,6 +14630,22 @@ export async function processSapQuery(
         return { text: message, toolResults: [{ type: 'error', toolName: 'eccWmLive', agentName: 'SAP ECC WM Live Agent', data: { error: message } }] };
       }
     }
+    const { classifyEccPmIntent, buildEccPmReport } = await import('./eccPmLiveService');
+    const pmIntent = classifyEccPmIntent(query);
+    if (pmIntent) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an ECC Plant Maintenance analysis question (${pmIntent}).`);
+      onAgentUpdate?.('Agent Router', 'Routed to the SAP ECC PM Live Agent (live ECC PM tables, read-only).');
+      try {
+        const llm = async (systemInstruction: string, prompt: string) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096 } });
+          return (resp.text || '').trim();
+        };
+        return await buildEccPmReport(query, pmIntent, llm, onAgentUpdate);
+      } catch (e: any) {
+        const message = `This PM question could not be answered from live SAP ECC data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccPmLive', agentName: 'SAP ECC PM Live Agent', data: { error: message } }] };
+      }
+    }
     const { classifyEccPpIntent, buildEccPpReport } = await import('./eccPpLiveService');
     const ppIntent = classifyEccPpIntent(query);
     if (ppIntent) {
@@ -14629,6 +14660,22 @@ export async function processSapQuery(
       } catch (e: any) {
         const message = `This PP question could not be answered from live SAP ECC data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
         return { text: message, toolResults: [{ type: 'error', toolName: 'eccPpLive', agentName: 'SAP ECC PP Live Agent', data: { error: message } }] };
+      }
+    }
+    const { classifyEccQmIntent, buildEccQmReport } = await import('./eccQmLiveService');
+    const qmIntent = classifyEccQmIntent(query);
+    if (qmIntent) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an ECC Quality Management analysis question (${qmIntent}).`);
+      onAgentUpdate?.('Agent Router', 'Routed to the SAP ECC QM Live Agent (live ECC QM tables, read-only).');
+      try {
+        const llm = async (systemInstruction: string, prompt: string) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096 } });
+          return (resp.text || '').trim();
+        };
+        return await buildEccQmReport(query, qmIntent, llm, onAgentUpdate);
+      } catch (e: any) {
+        const message = `This QM question could not be answered from live SAP ECC data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccQmLive', agentName: 'SAP ECC QM Live Agent', data: { error: message } }] };
       }
     }
     const { isEccForecastQuestion, isEccDemandQuestion, buildEccSalesForecast, buildEccDemandForecast } = await import('./eccForecastService');

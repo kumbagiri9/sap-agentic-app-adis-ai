@@ -2173,6 +2173,21 @@ const App: React.FC = () => {
                     <span className="text-[9px] text-indigo-300 font-bold">Live ECC → S/4HANA Assessment (Word)</span>
                   </div>
                 </button>
+                <button 
+                  onClick={() => {
+                    setInput("Generate ECC → S/4HANA Pre- and Post-Migration test cases for the connected ECC system.");
+                    handleSubmit(undefined, "Generate ECC → S/4HANA Pre- and Post-Migration test cases for the connected ECC system.");
+                  }}
+                  className="flex items-center space-x-3 p-3 bg-gradient-to-br from-[#0c2340] to-indigo-950 text-white rounded-xl hover:from-indigo-900 transition-all text-left shadow border border-indigo-900/60 group"
+                >
+                  <div className="w-8 h-8 bg-indigo-900/50 text-indigo-300 rounded-lg flex items-center justify-center group-hover:bg-indigo-600 group-hover:text-white transition-colors shrink-0">
+                    <i className="fas fa-vial-circle-check"></i>
+                  </div>
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-[11px] font-black uppercase tracking-tight truncate">S/4 Migration Test Cases</span>
+                    <span className="text-[9px] text-indigo-300 font-bold">Live ECC → Pre/Post Test Suite (Word)</span>
+                  </div>
+                </button>
               </div>
             </div>
 

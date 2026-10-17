@@ -32,7 +32,7 @@ export function classifyEccPpIntent(query: string): EccPpIntent | null {
   const gr = has(/\bgoods receipts?\b/) && (pp || prod || has(/date range|valid filter|organization|cannot be retrieved|can'?t be retrieved|not be retrieved|instead of guessing/));
   if (!(pp || prod || planned || mrp || bom || routing || wc || shortage || conf || scrap || gr)) return null;
   // Plain list/lookup questions ("show BOM of material X", "list planned orders") stay with the existing ECC handlers.
-  const issue = has(/unusual|missing|inconsisten|issues?\b|problems?|exceptions?|attention|risk|severity|impact|\btop \d+|duplicate|anomal|data[- ]quality|mismatch|missing links?|relationships?/);
+  const issue = has(/unusual|missing|inconsisten|(?<!goods )issues?\b|problems?|exceptions?|attention|risk|severity|impact|\btop \d+|duplicate|anomal|data[- ]quality|mismatch|missing links?|relationships?/);
   if (has(/\bexecutive\b/) && pp) return 'EXEC_REPORT';
   if (has(/root[- ]cause/) && pp) return 'RCA';
   if (has(/\bkpis?\b/) && (pp || prod || bom || shortage || scrap)) return 'KPIS';
