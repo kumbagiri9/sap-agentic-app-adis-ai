@@ -14678,6 +14678,22 @@ export async function processSapQuery(
         return { text: message, toolResults: [{ type: 'error', toolName: 'eccQmLive', agentName: 'SAP ECC QM Live Agent', data: { error: message } }] };
       }
     }
+    const { classifyEccMmIntent, buildEccMmReport } = await import('./eccMmLiveService');
+    const mmIntent = classifyEccMmIntent(query);
+    if (mmIntent) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an ECC Materials Management analysis question (${mmIntent}).`);
+      onAgentUpdate?.('Agent Router', 'Routed to the SAP ECC MM Live Agent (live ECC MM tables, read-only).');
+      try {
+        const llm = async (systemInstruction: string, prompt: string) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096 } });
+          return (resp.text || '').trim();
+        };
+        return await buildEccMmReport(query, mmIntent, llm, onAgentUpdate);
+      } catch (e: any) {
+        const message = `This MM question could not be answered from live SAP ECC data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccMmLive', agentName: 'SAP ECC MM Live Agent', data: { error: message } }] };
+      }
+    }
     const { isEccForecastQuestion, isEccDemandQuestion, buildEccSalesForecast, buildEccDemandForecast } = await import('./eccForecastService');
     if (isEccForecastQuestion(query)) {
       try {
