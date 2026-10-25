@@ -1,0 +1,17 @@
+.gcloudignore
+.git
+.gitignore
+node_modules
+dist
+.env
+.env.*
+!.env.example
+.venv
+logs
+test-results
+migrated_prompt_history
+*.trc
+CPICTRC*
+probe*.txt
+probe*.xml
+tmp_*
