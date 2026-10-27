@@ -2188,6 +2188,21 @@ const App: React.FC = () => {
                     <span className="text-[9px] text-indigo-300 font-bold">Live ECC → Pre/Post Test Suite (Word)</span>
                   </div>
                 </button>
+                <button 
+                  onClick={() => {
+                    setInput("Reverse engineer all IDocs of the connected ECC system (standard and custom) with field-level S/4HANA fit-to-standard mapping and build the IDoc Reverse Engineering & S/4HANA Migration Assessment Report.");
+                    handleSubmit(undefined, "Reverse engineer all IDocs of the connected ECC system (standard and custom) with field-level S/4HANA fit-to-standard mapping and build the IDoc Reverse Engineering & S/4HANA Migration Assessment Report.");
+                  }}
+                  className="flex items-center space-x-3 p-3 bg-gradient-to-br from-[#0c2340] to-indigo-950 text-white rounded-xl hover:from-indigo-900 transition-all text-left shadow border border-indigo-900/60 group"
+                >
+                  <div className="w-8 h-8 bg-indigo-900/50 text-indigo-300 rounded-lg flex items-center justify-center group-hover:bg-indigo-600 group-hover:text-white transition-colors shrink-0">
+                    <i className="fas fa-diagram-project"></i>
+                  </div>
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-[11px] font-black uppercase tracking-tight truncate">IDoc Reverse Engineering</span>
+                    <span className="text-[9px] text-indigo-300 font-bold">Live ECC IDocs → S/4 Fit-to-Standard (Word)</span>
+                  </div>
+                </button>
               </div>
             </div>
 

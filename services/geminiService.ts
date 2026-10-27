@@ -4430,6 +4430,79 @@ async function buildDeliveredNotBilledReport(): Promise<{ text: string; toolResu
   };
 }
 
+// "Show invoice(s) for sales order 6770" — invoices are billing documents (API_BILLING_DOCUMENT_SRV; API_CUSTOMER_INVOICE_SRV
+// is not deployed in this landscape). Order-related billing carries the order in A_BillingDocumentItem.SalesDocument;
+// delivery-related billing references the outbound delivery (ReferenceSDDocument), so both links are followed live.
+function salesOrderNumbersForInvoiceQuery(query: string): string[] {
+  const m = query.match(/sales\s*(?:order|document)s?\s*(?:no\.?|number|nr\.?|#|:)?\s*((?:\d{1,10}(?:\s*(?:,|and|&)\s*)?)+)/i);
+  return m ? Array.from(new Set((m[1].match(/\d{1,10}/g) || []).map(n => n.replace(/^0+(?=\d)/, '')))).slice(0, 20) : [];
+}
+async function buildSalesOrderInvoiceReport(orderIds: string[]): Promise<{ text: string; toolResults: ToolResult[] } | null> {
+  const orFilter = (field: string, ids: string[]) => ids.map(id => `${field} eq '${id}'`).join(' or ');
+  const orders = await sapApi.queryS8HOData('API_SALES_ORDER_SRV', 'A_SalesOrder', `$filter=${orFilter('SalesOrder', orderIds)}&$select=SalesOrder,SalesOrderType,SoldToParty,CreationDate,TotalNetAmount,TransactionCurrency,OverallSDProcessStatus,OverallTotalDeliveryStatus,OverallOrdReltdBillgStatus&$top=50`);
+  if (orders?.error || !Array.isArray(orders)) return null;
+  const found = new Map<string, any>(orders.map((o: any) => [String(o.SalesOrder), o]));
+  const known = orderIds.filter(id => found.has(id));
+
+  const billingItems: any[] = [];
+  const deliveryByOrder = new Map<string, string[]>();
+  if (known.length) {
+    const byOrder = await sapApi.queryS8HOData('API_BILLING_DOCUMENT_SRV', 'A_BillingDocumentItem', `$filter=${orFilter('SalesDocument', known)}&$select=BillingDocument,BillingDocumentItem,SalesDocument,ReferenceSDDocument&$top=1000`);
+    if (byOrder?.error || !Array.isArray(byOrder)) return null;
+    billingItems.push(...byOrder);
+    const dlvItems = await sapApi.queryS8HOData('API_OUTBOUND_DELIVERY_SRV', 'A_OutbDeliveryItem', `$filter=${orFilter('ReferenceSDDocument', known)}&$select=DeliveryDocument,ReferenceSDDocument&$top=1000`);
+    if (dlvItems?.error || !Array.isArray(dlvItems)) return null;
+    for (const d of dlvItems) {
+      const so = String(d.ReferenceSDDocument || ''); const dl = String(d.DeliveryDocument || '');
+      if (so && dl) deliveryByOrder.set(so, Array.from(new Set([...(deliveryByOrder.get(so) || []), dl])));
+    }
+    const deliveries = Array.from(new Set(Array.from(deliveryByOrder.values()).flat()));
+    for (const chunk of chunkArray(deliveries, 15)) {
+      const byDelivery = await sapApi.queryS8HOData('API_BILLING_DOCUMENT_SRV', 'A_BillingDocumentItem', `$filter=${orFilter('ReferenceSDDocument', chunk)}&$select=BillingDocument,BillingDocumentItem,SalesDocument,ReferenceSDDocument&$top=1000`);
+      if (byDelivery?.error || !Array.isArray(byDelivery)) return null;
+      billingItems.push(...byDelivery);
+    }
+  }
+  const orderOfDelivery = new Map<string, string>();
+  deliveryByOrder.forEach((dls, so) => dls.forEach(dl => orderOfDelivery.set(dl, so)));
+  const billingDocs = Array.from(new Set(billingItems.map(i => String(i.BillingDocument || '')).filter(Boolean)));
+  const headers = new Map<string, any>();
+  for (const chunk of chunkArray(billingDocs, 15)) {
+    const res = await sapApi.queryS8HOData('API_BILLING_DOCUMENT_SRV', 'A_BillingDocument', `$filter=${orFilter('BillingDocument', chunk)}&$select=BillingDocument,BillingDocumentType,BillingDocumentDate,BillingDocumentIsCancelled,CancelledBillingDocument,SoldToParty,PayerParty,TotalNetAmount,TaxAmount,TotalGrossAmount,TransactionCurrency,CompanyCode,FiscalYear,AccountingDocument,AccountingPostingStatus,OverallBillingStatus,InvoiceClearingStatus&$top=1000`);
+    if (res?.error || !Array.isArray(res)) return null;
+    res.forEach((h: any) => headers.set(String(h.BillingDocument), h));
+  }
+
+  const rows: Record<string, any>[] = [];
+  for (const id of orderIds) {
+    const o = found.get(id);
+    const dls = deliveryByOrder.get(id) || [];
+    if (!o) { rows.push({ SalesOrder: id, Delivery: '', BillingDocument: '', Status: 'Sales order not found in S/4HANA (A_SalesOrder)' }); continue; }
+    const docs = billingDocs.filter(b => billingItems.some(i => String(i.BillingDocument) === b && (String(i.SalesDocument) === id || orderOfDelivery.get(String(i.ReferenceSDDocument || '')) === id)));
+    if (!docs.length) {
+      rows.push({ SalesOrder: id, SoldToParty: o.SoldToParty, OrderNetAmount: o.TotalNetAmount, Currency: o.TransactionCurrency, OrderProcessStatus: o.OverallSDProcessStatus, DeliveryStatus: o.OverallTotalDeliveryStatus, OrderBillingStatus: o.OverallOrdReltdBillgStatus, Delivery: dls.join(', '), BillingDocument: '', Status: 'No billing document (invoice) exists for this sales order or its deliveries' });
+      continue;
+    }
+    for (const b of docs) {
+      const h = headers.get(b) || {};
+      const refs = Array.from(new Set(billingItems.filter(i => String(i.BillingDocument) === b).map(i => String(i.ReferenceSDDocument || '')).filter(r => r && r !== id)));
+      rows.push({ SalesOrder: id, SoldToParty: h.SoldToParty || o.SoldToParty, Delivery: refs.join(', ') || dls.join(', '), BillingDocument: b, BillingDocumentType: h.BillingDocumentType, BillingDocumentDate: odataDateToIso(h.BillingDocumentDate), NetAmount: h.TotalNetAmount, TaxAmount: h.TaxAmount, GrossAmount: h.TotalGrossAmount, Currency: h.TransactionCurrency, Payer: h.PayerParty, CompanyCode: h.CompanyCode, AccountingDocument: h.AccountingDocument ? `${h.AccountingDocument}/${h.FiscalYear}` : '', AccountingPostingStatus: h.AccountingPostingStatus, OverallBillingStatus: h.OverallBillingStatus, InvoiceClearingStatus: h.InvoiceClearingStatus, Cancelled: h.BillingDocumentIsCancelled ? `Yes${h.CancelledBillingDocument ? ` (cancels ${h.CancelledBillingDocument})` : ''}` : 'No' });
+    }
+  }
+  const invoiced = rows.filter(r => r.BillingDocument);
+  const summary = orderIds.map(id => {
+    const r = rows.filter(x => x.SalesOrder === id);
+    if (r.some(x => /not found/.test(x.Status || ''))) return `Sales order ${id} was not found in S/4HANA.`;
+    const bills = r.filter(x => x.BillingDocument);
+    if (!bills.length) return `Sales order ${id}: no invoice (billing document) has been created yet${r[0]?.Delivery ? `; outbound delivery ${r[0].Delivery} exists and has not been billed` : '; no outbound delivery found'}.`;
+    return `Sales order ${id}: ${bills.map(x => `invoice ${x.BillingDocument} (${x.BillingDocumentType || ''}, ${x.BillingDocumentDate || ''}, net ${x.NetAmount} ${x.Currency}${x.Cancelled !== 'No' ? ', cancelled' : ''})`).join('; ')}.`;
+  }).join('\n');
+  return {
+    text: `${summary}\n\nLive S/4HANA: API_SALES_ORDER_SRV/A_SalesOrder, API_OUTBOUND_DELIVERY_SRV/A_OutbDeliveryItem and API_BILLING_DOCUMENT_SRV (A_BillingDocumentItem by SalesDocument and by delivery reference, A_BillingDocument headers) — ${invoiced.length} billing document(s) found.`,
+    toolResults: [{ type: 'live_odata_records', toolName: 'queryLiveS8HOData', agentName: AGENTS.SD_ORCHESTRATOR.name, data: rows }]
+  };
+}
+
 // "Show sales orders which are not paid yet" — A_BillingDocument (header) has no SalesOrder field
 // directly (InvoiceClearingStatus lives only at header level), so the previous generic routing
 // returned billing documents with no way to trace back to the originating sales order. This live-
@@ -9720,14 +9793,62 @@ async function buildGatewayServiceCatalogReport(query: string): Promise<{ text: 
 // exactly 430 real IDoc control records via DD02T/DD03L-discovered real fields, matching the real
 // system count — not the 6 fabricated mock records previously returned). Both sources are combined
 // (deduped by DOCNUM) and the genuine total record count (never silently capped) is reported.
+// Date range named in an IDoc question ("last week", "yesterday", "last 30 days", "March 2026", "2026-03-01 to 2026-03-31"),
+// resolved against the S/4HANA system date (SY-DATUM); weeks run Monday-Sunday. null when no date range is named.
+async function resolveIdocDateRange(rawQuery: string): Promise<{ from: string; to: string; label: string } | null> {
+  const s = rawQuery.toLowerCase();
+  const ymd = (d: Date) => `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
+  const dt = (v: string) => new Date(Date.UTC(Number(v.slice(0, 4)), Number(v.slice(4, 6)) - 1, Number(v.slice(6, 8))));
+  const add = (v: string, n: number) => ymd(new Date(dt(v).getTime() + n * 86_400_000));
+  const fmt = (v: string) => `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`;
+  const range = (from: string, to: string, what: string) => ({ from, to, label: `${what} (${fmt(from)} to ${fmt(to)})` });
+  const explicit = rawQuery.match(/(\d{4})-(\d{2})-(\d{2})\s*(?:to|and|until|through|till|-|\u2013)\s*(\d{4})-(\d{2})-(\d{2})/i);
+  if (explicit) return range(explicit.slice(1, 4).join(''), explicit.slice(4, 7).join(''), 'the requested period');
+  const single = rawQuery.match(/\bon\s+(\d{4})-(\d{2})-(\d{2})\b/i);
+  if (single) { const d = single.slice(1, 4).join(''); return range(d, d, 'the requested day'); }
+  const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const named = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{4})\b/);
+  if (named) { const m = months.indexOf(named[1]); const from = `${named[2]}${String(m + 1).padStart(2, '0')}01`; return range(from, ymd(new Date(Date.UTC(Number(named[2]), m + 1, 0))), named[0]); }
+  const rel = s.match(/\b(today|yesterday|this week|current week|last week|previous week|past week|this month|current month|last month|previous month|past month|this year|current year|last year|previous year|(?:last|past|previous)\s+(\d{1,3})\s+(days?|weeks?|months?))\b/);
+  if (!rel) return null;
+  const r: any = await executeReadOnlySelect('SELECT DISTINCT @sy-datum AS D FROM T000', 1);
+  const sapToday = !('error' in r) && /^\d{8}$/.test(String(r.rows?.[0]?.D || '')) ? String(r.rows[0].D) : '';
+  const today = sapToday || ymd(new Date());
+  const dateNote = sapToday ? '' : ' (S/4HANA system date not readable, server date used)';
+  const weekStart = (v: string) => add(v, -((dt(v).getUTCDay() + 6) % 7));
+  const monthStart = (v: string) => `${v.slice(0, 6)}01`;
+  const monthEnd = (v: string) => ymd(new Date(Date.UTC(Number(v.slice(0, 4)), Number(v.slice(4, 6)), 0)));
+  const out = (from: string, to: string, what: string) => { const x = range(from, to, what); x.label += dateNote; return x; };
+  const w = rel[1];
+  if (w === 'today') return out(today, today, 'today');
+  if (w === 'yesterday') return out(add(today, -1), add(today, -1), 'yesterday');
+  if (/^(this|current) week$/.test(w)) return out(weekStart(today), today, 'this week');
+  if (/^(last|previous|past) week$/.test(w)) { const ws = add(weekStart(today), -7); return out(ws, add(ws, 6), 'last week'); }
+  if (/^(this|current) month$/.test(w)) return out(monthStart(today), today, 'this month');
+  if (/^(last|previous|past) month$/.test(w)) { const lm = add(monthStart(today), -1); return out(monthStart(lm), monthEnd(lm), 'last month'); }
+  if (/^(this|current) year$/.test(w)) return out(`${today.slice(0, 4)}0101`, today, 'this year');
+  if (/^(last|previous) year$/.test(w)) { const y = String(Number(today.slice(0, 4)) - 1); return out(`${y}0101`, `${y}1231`, 'last year'); }
+  const n = Number(rel[2]); const unit = rel[3] || '';
+  if (unit.startsWith('day')) return out(add(today, -(n - 1)), today, `the last ${n} day(s)`);
+  if (unit.startsWith('week')) return out(add(today, -(7 * n - 1)), today, `the last ${n} week(s)`);
+  const d = dt(today); const from = ymd(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - n, d.getUTCDate() + 1)));
+  return out(from, today, `the last ${n} month(s)`);
+}
+
 async function buildLiveIdocSearchReport(
   rawQuery: string,
-  criteria: { status?: string; type?: string; partner?: string; year?: string }
+  criteria: { status?: string; type?: string; partner?: string; year?: string },
+  priorQuery = ''
 ): Promise<{ text: string; idocs: Record<string, any>[] }> {
-  // 1) Parse an optional year straight from the natural-language query (e.g. "for the year 2026"),
-  // falling back to an explicit "year" argument if the model already resolved one.
-  const yearMatch = rawQuery.match(/\b(19|20)\d{2}\b/);
-  const year = yearMatch ? yearMatch[0] : (criteria.year && /^(19|20)\d{2}$/.test(criteria.year) ? criteria.year : null);
+  // 1) Parse an optional date range or year straight from the natural-language query (e.g. "last week", "for the year 2026"),
+  // falling back to an explicit "year" argument if the model already resolved one. A follow-up ("for the same") with no
+  // period of its own reuses the period of the previous question.
+  const ownRange = await resolveIdocDateRange(rawQuery);
+  const ownYear = rawQuery.match(/\b(19|20)\d{2}\b/);
+  const followUp = !ownRange && !ownYear && priorQuery && /\b(same|those|these|that|above|previous|it)\b/i.test(rawQuery);
+  const dateRange = ownRange || (followUp ? await resolveIdocDateRange(priorQuery) : null);
+  const yearMatch = ownYear || (followUp ? priorQuery.match(/\b(19|20)\d{2}\b/) : null);
+  const year = dateRange ? null : yearMatch ? yearMatch[0] : (criteria.year && /^(19|20)\d{2}$/.test(criteria.year) ? criteria.year : null);
 
   // 2) OData FIRST — live (never hardcoded) catalog search for a genuinely deployed IDoc OData service.
   let odataServiceFound: string | null = null;
@@ -9751,6 +9872,7 @@ async function buildLiveIdocSearchReport(
   }
 
   const conditions: string[] = [];
+  if (dateRange) conditions.push(`CREDAT >= '${dateRange.from}' AND CREDAT <= '${dateRange.to}'`);
   if (year) conditions.push(`CREDAT >= '${year}0101' AND CREDAT <= '${year}1231'`);
   if (criteria.status) {
     const s = criteria.status.replace(/[^0-9A-Za-z]/g, '');
@@ -9786,8 +9908,15 @@ async function buildLiveIdocSearchReport(
     time: r.CRETIM && r.CRETIM.length === 6 ? `${r.CRETIM.slice(0, 2)}:${r.CRETIM.slice(2, 4)}:${r.CRETIM.slice(4, 6)}` : (r.CRETIM || '\u2014')
   }));
 
-  const yearNote = year ? ` for year ${year}` : '';
+  const yearNote = dateRange ? ` for ${dateRange.label}` : year ? ` for year ${year}` : '';
   const truncatedNote = idocs.length < result.totalRows ? ` (showing the first ${idocs.length} of ${result.totalRows} real records)` : '';
+  if (!result.totalRows) {
+    const filters = [criteria.status ? `status ${criteria.status.replace(/[^0-9A-Za-z]/g, '').padStart(2, '0')}` : '', criteria.type ? `message type ${criteria.type.toUpperCase()}` : '', criteria.partner ? `partner ${criteria.partner.toUpperCase()}` : ''].filter(Boolean).join(', ');
+    return {
+      text: `No IDocs found in S/4HANA${yearNote}${filters ? ` with ${filters}` : ''}: the live EDIDC control-record table has no matching entries. Real SQL executed: ${result.sql}`,
+      idocs
+    };
+  }
   return {
     text: `Live IDoc search${yearNote}: ${odataNote} Live ADT/HANA SQL query against EDIDC (real ABAP Data Dictionary table, confirmed live) found ${result.totalRows} real IDoc control record(s) matching the criteria${truncatedNote}. Real SQL executed: ${result.sql}`,
     idocs
@@ -14226,6 +14355,7 @@ function synthesizeLiveDataSummary(results: ToolResult[]): string | null {
       : Array.isArray((r.data as any)?.rows) ? (r.data as any).rows
       : null;
     if (Array.isArray(arr)) {
+      if (!arr.length && (arr as any).searchNote) return String((arr as any).searchNote);
       const sample = arr[0] || {};
       const idField = sample.SalesOrder || sample.DeliveryDocument || sample.BillingDocument || sample.ConditionRecord || sample.CustomerReturn || sample.MaterialDocument || sample.BusinessPartner || sample.idocNumber || sample.DOCNUM;
       // Never hardcode the source system name — a mislabeled origin is a rules.md honesty
@@ -14510,6 +14640,22 @@ export async function processSapQuery(
 ): Promise<{ text: string; toolResults: ToolResult[] }> {
   // Sidebar "S/4 Migration Suite": read-only ECC discovery + S/4HANA target check -> Word assessment (any backend mode).
   if (!(images && images.length > 0)) {
+    // IDoc reverse engineering for S/4HANA (field-level, fit-to-standard, Word report) — read-only ECC discovery.
+    const idocRe = await import('./eccIdocReverseEngineeringService');
+    if (idocRe.isEccIdocReverseEngineeringRequest(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', 'Matched an ECC IDoc reverse-engineering / S/4HANA fit-to-standard request.');
+      onAgentUpdate?.('Agent Router', 'Routed to the SAP ECC IDoc Reverse Engineering Agent (read-only discovery of the connected ECC, verification in S/4HANA).');
+      try {
+        const llm = async (systemInstruction: string, prompt: string, json?: boolean) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 8192, ...(json ? { responseMimeType: 'application/json' } : {}) } });
+          return (resp.text || '').trim();
+        };
+        return await idocRe.buildEccIdocReverseEngineering(query, llm, onAgentUpdate) as { text: string; toolResults: ToolResult[] };
+      } catch (e: any) {
+        const message = `The ECC IDoc reverse engineering could not be completed from live SAP data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'eccIdocReverseEngineering', agentName: 'SAP ECC IDoc Reverse Engineering Agent', data: { error: message } } as ToolResult] };
+      }
+    }
     const tc = await import('./eccS4MigrationTestCaseService');
     if (tc.isEccS4MigrationTestCaseRequest(query)) {
       onAgentUpdate?.('Intent + Entity Resolution', 'Matched an ECC \u2192 S/4HANA migration test-case request.');
@@ -14538,6 +14684,27 @@ export async function processSapQuery(
       } catch (e: any) {
         const message = `The ECC \u2192 S/4HANA migration assessment could not be completed from live SAP data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
         return { text: message, toolResults: [{ type: 'error', toolName: 'eccS4MigrationAssessment', agentName: 'SAP ECC \u2192 S/4HANA Migration Assessment Agent', data: { error: message } } as ToolResult] };
+      }
+    }
+    // Single-IDoc diagnosis on S/4HANA ("details of IDoc 21004, what is the error, how to fix it") from live EDIDC/EDIDS/T100/DOKTL.
+    if (backendTarget !== 'ECC') {
+      const idocDiag = await import('./s4IdocDiagnosisService');
+      const docnum = idocDiag.s4IdocNumberFromQuery(query);
+      if (docnum) {
+        onAgentUpdate?.('Intent + Entity Resolution', `Matched a single-IDoc diagnosis request (IDoc ${docnum}).`);
+        onAgentUpdate?.('Agent Router', 'Routed to the SAP S/4HANA IDoc Diagnosis Agent (live EDIDC/EDIDS/T100/DOKTL, read-only).');
+        try {
+          const llm = async (systemInstruction: string, prompt: string) => {
+            const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 4096 } });
+            return (resp.text || '').trim();
+          };
+          // In BOTH mode an IDoc missing from S/4HANA may be an ECC IDoc, so the existing flow continues.
+          const r = await idocDiag.buildS4IdocDiagnosis(docnum, query, llm, onAgentUpdate, backendTarget !== 'S/4HANA');
+          if (r) return r as { text: string; toolResults: ToolResult[] };
+        } catch (e: any) {
+          const message = `IDoc ${docnum} could not be read from live SAP S/4HANA: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+          return { text: message, toolResults: [{ type: 'error', toolName: 's4IdocDiagnosis', agentName: 'SAP S/4HANA IDoc Diagnosis Agent', data: { error: message } } as ToolResult] };
+        }
       }
     }
   }
@@ -15763,6 +15930,21 @@ async function processSapQueryCore(
         const rowCount = Array.isArray(report.toolResults[0]?.data) ? report.toolResults[0].data.length : undefined;
         emitClosingPipelineStages(rowCount);
         return report;
+      }
+    }
+
+    // "Show invoice(s) for sales order 6770" — live order → delivery → billing document lookup (needs an explicit order number).
+    const invoiceOrderIds = backendTarget !== 'ECC' && !images?.length && /\binvoic|\bbilling doc/.test(normalizedForReport) ? salesOrderNumbersForInvoiceQuery(query) : [];
+    if (invoiceOrderIds.length) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched live invoice-for-sales-order intent (sales order ${invoiceOrderIds.join(', ')}).`);
+      onAgentUpdate?.('SAP Metadata/Semantic Catalog', 'Resolved Sales Order → Outbound Delivery → Billing Document links (API_SALES_ORDER_SRV, API_OUTBOUND_DELIVERY_SRV, API_BILLING_DOCUMENT_SRV).');
+      onAgentUpdate?.('Agent Router', 'Routed to SD Orchestrator Agent for a live invoice lookup by sales order.');
+      onAgentUpdate?.(AGENTS.SD_ORCHESTRATOR.name, `Reading live billing documents for sales order ${invoiceOrderIds.join(', ')}...`);
+      const invoiceReport = await buildSalesOrderInvoiceReport(invoiceOrderIds);
+      if (invoiceReport) {
+        const rowCount = Array.isArray(invoiceReport.toolResults[0]?.data) ? invoiceReport.toolResults[0].data.length : undefined;
+        emitClosingPipelineStages(rowCount);
+        return invoiceReport;
       }
     }
 
@@ -18802,7 +18984,7 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
           * For "sales orders which are held", "orders in held state", "on hold orders", "which sales orders are on hold" -> you MUST call 'generateSalesOrderAnalyticsReport' with the full original nlQuery and statusFilter: "held" (this correctly resolves to real live HeaderBillingBlockReason/DeliveryBlockReason/TotalCreditCheckStatus block fields). NEVER attempt to build your own 'queryLiveS8HOData' filter for "held"/"hold" — invented field names such as HeaderDeliveryBlockReason/HeaderCreditBlockReason/CreditBlockedStatus do NOT exist on A_SalesOrder and cause real HTTP 400 errors.
           * For "Pull all open deliveries", "Show open deliveries", "deliveries which are not PGI'ed yet", "open deliveries pending PGI", "deliveries awaiting PGI", "delivery#s which are not PGI'ed yet", or similar -> servicePath: "API_OUTBOUND_DELIVERY_SRV", entitySet: "A_OutbDeliveryHeader", filter: "$filter=OverallGoodsMovementStatus eq 'A' or OverallGoodsMovementStatus eq 'B'&$select=DeliveryDocument,OverallGoodsMovementStatus,CreationDate&$top=1000" (the 'filter' argument MUST include the literal "$filter=" prefix — it is the full raw OData query-string suffix, not just the condition. FIELD IS 'OverallGoodsMovementStatus' — NEVER use HdrGoodsMvtIncompletionStatus/HdrGeneralIncompletionStatus/HeaderBillingIncompletionStatus (unrelated incompletion-log flags, not the PGI status) and NEVER use OverallDeliveryStatus in $select on THIS entity — confirmed live it does NOT exist on A_OutbDeliveryHeader in this landscape (returns HTTP 404 "Resource not found for the segment"). STATUS MEANINGS per real SAP semantics: 'A' = Not yet processed (PGI NOT posted), 'B' = Partially processed, 'C' = Completely processed (PGI IS complete — MUST be EXCLUDED when the user asks for deliveries NOT yet PGI'ed), blank = Not relevant for goods movement e.g. text/service items — also excluded since it means no PGI is even applicable, not that PGI is pending)
           * For "Display customer balances" or "Customer Balance" -> servicePath: "API_FINANCIALTRANSACTION_SRV", entitySet: "A_CustomerBalance"
-          * For "Get open invoices" or "Show invoices" -> servicePath: "API_CUSTOMER_INVOICE_SRV", entitySet: "A_CustomerInvoice"
+          * For "Get open invoices" or "Show invoices" -> servicePath: "API_BILLING_DOCUMENT_SRV", entitySet: "A_BillingDocument" (API_CUSTOMER_INVOICE_SRV is not deployed in this landscape)
           * For "Show inventory", "Stock Level", "stock availability", or "products out of stock" -> servicePath: "API_MATERIAL_STOCK_SRV", entitySet: "A_MatlStkInAcctMod" (this entity holds the actual on-hand quantity field MatlWrhsStkQtyInMatlBaseUnit; the header entity A_MaterialStock has no quantity fields). For "out of stock" specifically, filter: "Material ne '' and MatlWrhsStkQtyInMatlBaseUnit eq 0"
           * For "Display material master", "Material master list", "Show materials" -> servicePath: "API_MATERIAL_SRV", entitySet: "A_Product"
           * For "Show purchase requisitions", "Pull purchase requisitions", "PR list" -> servicePath: "API_PURCHASEREQ_PROCESS_SRV", entitySet: "A_PurchaseRequisition"
@@ -19053,9 +19235,11 @@ SAP ECC 6.0 SPECIALIZED MULTI-AGENT SUITE (23 FUNCTIONAL & TECHNICAL DOMAINS):
               persona = AGENTS.IDOC_EXPERT.name;
             } else {
               onAgentUpdate?.(AGENTS.IDOC_EXPERT.name, "Searching live SAP S/4HANA IDoc control records (checking live OData catalog first, then live ADT/HANA SQL against EDIDC)...");
-              const liveSearch = await buildLiveIdocSearchReport(query, call.args as any);
+              const priorUserQuery = String([...(history || [])].reverse().find((m: any) => m?.role === 'user' && String(m?.content || '').trim() !== query.trim())?.content || '');
+              const liveSearch = await buildLiveIdocSearchReport(query, call.args as any, priorUserQuery);
               onAgentUpdate?.(AGENTS.IDOC_EXPERT.name, liveSearch.text);
-              resultData = liveSearch.idocs;
+              // An empty search answers with the explicit "No IDocs found ..." text (see synthesizeLiveDataSummary).
+              resultData = liveSearch.idocs.length ? liveSearch.idocs : Object.assign([], { searchNote: liveSearch.text });
               type = 'idoc_details';
               persona = AGENTS.IDOC_EXPERT.name;
             }

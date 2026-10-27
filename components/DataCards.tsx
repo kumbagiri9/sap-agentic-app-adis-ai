@@ -5169,8 +5169,24 @@ export const AnalyticsReportCard: React.FC<{ data: ReportData }> = ({ data }) =>
   );
 };
 
-export const DownloadDocCard: React.FC<{ data: { content: string; filename: string } }> = ({ data }) => {
+export const DownloadDocCard: React.FC<{ data: { content: string; filename: string; base64?: string; mimeType?: string } }> = ({ data }) => {
   const downloadDoc = () => {
+    // Binary documents generated on the server (e.g. a real .docx) are downloaded as-is.
+    if (data.base64) {
+      const bin = atob(data.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blobBin = new Blob([bytes], { type: data.mimeType || 'application/octet-stream' });
+      const urlBin = URL.createObjectURL(blobBin);
+      const a = document.createElement('a');
+      a.href = urlBin;
+      a.download = data.filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(urlBin);
+      return;
+    }
     // Create a Blob representing the document
     // We use application/msword type for .doc files
     const header = `
