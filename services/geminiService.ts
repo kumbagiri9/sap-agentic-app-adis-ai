@@ -12798,6 +12798,48 @@ async function buildHrCompanyCodeReport(query: string): Promise<{ text: string; 
   return report;
 }
 
+// House bank accounts per company code from the released CDS view I_HouseBankAccountLinkage (read-only SQL);
+// no API_HOUSEBANKACCOUNT OData service is deployed in this landscape.
+async function buildCompanyCodeBankAccountReport(query: string): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const ccMatch = query.match(/\bcompany\s*code\b\s*[:#]?\s*((?=[A-Za-z]*\d)[A-Za-z0-9]{4})\b/i);
+  const cc = ccMatch ? ccMatch[1].trim().toUpperCase() : '';
+  const sql = `SELECT COMPANYCODE, HOUSEBANK, HOUSEBANKACCOUNT, BANKACCOUNTNUMBER, IBAN, BANKNAME, BANKCOUNTRY, SWIFTCODE, BANKACCOUNTCURRENCY, GLACCOUNT, BANKACCOUNTDESCRIPTION, BANKACCOUNTHOLDERNAME FROM I_HOUSEBANKACCOUNTLINKAGE${cc ? ` WHERE COMPANYCODE = '${cc.replace(/'/g, "''")}'` : ''}`;
+  const res: any = await executeReadOnlySelect(sql, 20000);
+  if (!res || 'error' in res) {
+    return { text: `The house bank accounts could not be read live from S/4HANA (I_HouseBankAccountLinkage): ${String(res?.error || 'no response')}. No bank account data was made up.`, toolResults: [] };
+  }
+  const up = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toUpperCase(), String(v ?? '').trim()]));
+  const accts = (res.rows || []).map(up).sort((a: any, b: any) => a.COMPANYCODE.localeCompare(b.COMPANYCODE) || a.HOUSEBANK.localeCompare(b.HOUSEBANK) || a.HOUSEBANKACCOUNT.localeCompare(b.HOUSEBANKACCOUNT));
+  const ccRes = await sapApi.queryS8HOData('API_COMPANYCODE_SRV', 'A_CompanyCode', cc ? `$filter=CompanyCode eq '${cc}'` : '$top=5000');
+  const ccList: any[] = Array.isArray(ccRes) ? ccRes : [];
+  const ccName = new Map(ccList.map((c: any) => [c.CompanyCode, c.CompanyCodeName]));
+  const dash = '\u2014';
+  const rows = accts.map((a: any) => ({
+    companyCode: a.COMPANYCODE, companyName: ccName.get(a.COMPANYCODE) || dash, houseBank: a.HOUSEBANK, houseBankAccount: a.HOUSEBANKACCOUNT,
+    bankAccountNumber: a.BANKACCOUNTNUMBER || dash, iban: a.IBAN || dash, bankName: a.BANKNAME || dash, bankCountry: a.BANKCOUNTRY || dash,
+    swift: a.SWIFTCODE || dash, currency: a.BANKACCOUNTCURRENCY || dash, glAccount: a.GLACCOUNT ? a.GLACCOUNT.replace(/^0+(?=\d)/, '') : dash,
+    description: a.BANKACCOUNTDESCRIPTION || dash, holder: a.BANKACCOUNTHOLDERNAME || dash,
+  }));
+  const codesWithAccounts = new Set(rows.map((r: any) => r.companyCode));
+  const without = ccList.length ? ccList.filter((c: any) => !codesWithAccounts.has(c.CompanyCode)).length : 0;
+  const text = rows.length
+    ? `Live S/4HANA house bank accounts (I_HouseBankAccountLinkage): ${rows.length} bank account(s) across ${codesWithAccounts.size} company code(s)${cc ? ` for company code ${cc}` : ''}.${!cc && ccList.length ? ` The other ${without} of ${ccList.length} company codes have no house bank account maintained.` : ''}`
+    : `Live S/4HANA has no house bank account maintained${cc ? ` for company code ${cc}` : ''} (I_HouseBankAccountLinkage returned 0 rows).`;
+  const report = buildMmReportResult('houseBankLiveData', text,
+    'Live House Bank Accounts by Company Code (I_HouseBankAccountLinkage)',
+    [{ label: 'Bank accounts', value: String(rows.length) }, { label: 'Company codes with accounts', value: String(codesWithAccounts.size) }, ...(!cc && ccList.length ? [{ label: 'Company codes without', value: String(without) }] : [])],
+    [
+      { key: 'companyCode', label: 'Company Code' }, { key: 'companyName', label: 'Company Name' }, { key: 'houseBank', label: 'House Bank' },
+      { key: 'houseBankAccount', label: 'Account ID' }, { key: 'bankAccountNumber', label: 'Bank Account Number' }, { key: 'iban', label: 'IBAN' },
+      { key: 'bankName', label: 'Bank' }, { key: 'bankCountry', label: 'Country' }, { key: 'swift', label: 'SWIFT/BIC' }, { key: 'currency', label: 'Currency' },
+      { key: 'glAccount', label: 'G/L Account' }, { key: 'description', label: 'Description' }, { key: 'holder', label: 'Account Holder' }
+    ],
+    rows,
+    'Real live S/4HANA house bank accounts read through the released CDS view I_HouseBankAccountLinkage (bank account master linked to company code, house bank and account ID); company names from API_COMPANYCODE_SRV.'
+  );
+  if (rows.length > 25) Object.assign(report.toolResults[0].data, { pageSize: 25, downloadable: true });
+  return report;
+}
 // Workforce Daily Availability / Workforce Availability Integration — the standard
 // API_MANAGE_WF_AVAILABILITY_0001 / API_WORKFORCEAVAILABILITY_0001 names return real HTTP 403 in
 // this landscape; the genuine live substitute (confirmed reachable, real schema) is
@@ -16823,6 +16865,9 @@ async function processSapQueryCore(
             text: 'No dedicated "Basic Master Data for Workforce" (replication) OData service was found deployed in this landscape (a broad IWFND catalog sweep for BASICMASTERDATA/WFMD/BASIC_WORKFORCE/WORKFORCEREPL found no matches) \u2014 I will not fabricate a replication status. The closest genuine live substitute already covered is the Workforce Person (Employee) lookup via HCMFAB_EMPLOYEELOOKUP_SRV \u2014 ask for a specific employee to see real live basic master data.',
             toolResults: []
           };
+        } else if (isHrCompanyCode && /\bbank\s*accounts?\b|\bhouse\s*banks?\b/.test(n)) {
+          onAgentUpdate?.(AGENTS.HR_LIVE_AGENT.name, 'Querying live house bank accounts (I_HouseBankAccountLinkage)...');
+          hrReport = await buildCompanyCodeBankAccountReport(query);
         } else if (isHrCompanyCode) {
           onAgentUpdate?.(AGENTS.HR_LIVE_AGENT.name, 'Querying live API_COMPANYCODE_SRV...');
           hrReport = await buildHrCompanyCodeReport(query);
