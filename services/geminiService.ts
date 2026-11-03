@@ -12798,6 +12798,61 @@ async function buildHrCompanyCodeReport(query: string): Promise<{ text: string; 
   return report;
 }
 
+// VKM1-equivalent list of credit-blocked SD documents read live from VBAK (credit status B/C, overall status not completed).
+async function buildCreditBlockedDocumentsReport(query: string): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const kkber = (query.match(/\bcredit\s*control\s*area\s*[:#]?\s*([A-Za-z0-9]{1,4})\b/i)?.[1] || '').toUpperCase();
+  const esc = (v: string) => v.replace(/'/g, "''");
+  const areaWhere = kkber ? `KKBER = '${esc(kkber)}' AND ` : '';
+  const up = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toUpperCase(), String(v ?? '').trim()]));
+  const res: any = await executeReadOnlySelect(`SELECT VBELN, AUART, ERDAT, KUNNR, KNKLI, KKBER, VKORG, NETWR, WAERK, CMGST, GBSTK, CMNGV, CMFRE FROM VBAK WHERE ${areaWhere}CMGST IN ( 'B', 'C' ) AND GBSTK <> 'C'`, 20000);
+  if (!res || 'error' in res) {
+    return { text: `Credit-blocked sales documents could not be read live from S/4HANA (VBAK): ${String(res?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+  }
+  const docs = (res.rows || []).map(up).sort((a: any, b: any) => a.VBELN.localeCompare(b.VBELN));
+  const done: any = await executeReadOnlySelect(`SELECT COUNT(*) AS N FROM VBAK WHERE ${areaWhere}CMGST IN ( 'B', 'C' ) AND GBSTK = 'C'`, 1);
+  const completed = done && !('error' in done) ? Number(up(done.rows?.[0] || {}).N || 0) : null;
+  const texts = async (sql: string) => { const r: any = await executeReadOnlySelect(sql, 5000); return r && !('error' in r) ? (r.rows || []).map(up) : []; };
+  const kunnrs = [...new Set(docs.flatMap((d: any) => [d.KUNNR, d.KNKLI]).filter(Boolean))] as string[];
+  const names = new Map<string, string>();
+  for (let i = 0; i < kunnrs.length; i += 100) for (const r of await texts(`SELECT KUNNR, NAME1 FROM KNA1 WHERE KUNNR IN ( ${kunnrs.slice(i, i + 100).map(k => `'${esc(k)}'`).join(', ')} )`)) names.set(r.KUNNR, r.NAME1);
+  const auarts = [...new Set(docs.map((d: any) => d.AUART).filter(Boolean))] as string[];
+  const typeT = new Map((auarts.length ? await texts(`SELECT AUART, BEZEI FROM TVAKT WHERE SPRAS = @sy-langu AND AUART IN ( ${auarts.map(a => `'${esc(a)}'`).join(', ')} )`) : []).map((r: any) => [r.AUART, r.BEZEI]));
+  const domText = async (field: string) => {
+    const dom = (await texts(`SELECT DOMNAME FROM DD03L WHERE TABNAME = 'VBAK' AND FIELDNAME = '${field}' AND AS4LOCAL = 'A'`))[0]?.DOMNAME;
+    return new Map(dom ? (await texts(`SELECT DOMVALUE_L, DDTEXT FROM DD07T WHERE DOMNAME = '${esc(dom)}' AND DDLANGUAGE = @sy-langu AND AS4LOCAL = 'A'`)).map((r: any) => [r.DOMVALUE_L, r.DDTEXT]) : []);
+  };
+  const cmT = await domText('CMGST'), gbT = await domText('GBSTK');
+  const dash = '\u2014';
+  const day = (s: string) => /^\d{8}$/.test(s) && s !== '00000000' ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : dash;
+  const party = (k: string) => k ? `${k.replace(/^0+(?=\d)/, '')}${names.get(k) ? ` ${names.get(k)}` : ''}` : dash;
+  const rows = docs.map((d: any) => ({
+    salesDocument: d.VBELN.replace(/^0+(?=\d)/, ''), type: `${d.AUART}${typeT.get(d.AUART) ? ` ${typeT.get(d.AUART)}` : ''}`, created: day(d.ERDAT),
+    soldTo: party(d.KUNNR), creditAccount: party(d.KNKLI), creditControlArea: d.KKBER || dash, salesOrg: d.VKORG || dash,
+    netValue: Number(d.NETWR || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), currency: d.WAERK || dash,
+    creditStatus: `${d.CMGST}${cmT.get(d.CMGST) ? ` ${cmT.get(d.CMGST)}` : ''}`, overallStatus: `${d.GBSTK || dash}${gbT.get(d.GBSTK) ? ` ${gbT.get(d.GBSTK)}` : ''}`,
+    nextCheck: day(d.CMNGV), releasedOn: day(d.CMFRE),
+  }));
+  const area = kkber ? `credit control area ${kkber}` : 'all credit control areas';
+  const totals = [...docs.reduce((m: Map<string, number>, d: any) => m.set(d.WAERK, (m.get(d.WAERK) || 0) + Number(d.NETWR || 0)), new Map<string, number>())].map(([c, v]) => `${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${c}`).join(', ');
+  const text = rows.length
+    ? `There are ${rows.length} sales document(s) on a credit block in ${area} (same selection as VKM1: credit status not OK or partially OK and the document not yet completed)${totals ? `, net value ${totals}` : ''}: ${rows.map((r: any) => r.salesDocument).join(', ')}.${completed ? ` ${completed} further document(s) still carry a credit-block status but are already completed (overall status C), so VKM1 does not list them.` : ''}`
+    : `No sales document is currently on a credit block in ${area} (live VBAK, same selection as VKM1).${completed ? ` ${completed} completed document(s) still carry a credit-block status; VKM1 does not list them.` : ''}`;
+  const report = buildMmReportResult('creditBlockLiveData', text,
+    `Credit-Blocked Sales Documents \u2014 ${kkber ? `Credit Control Area ${kkber}` : 'All Credit Control Areas'} (VKM1 view)`,
+    [{ label: 'Blocked documents', value: String(rows.length) }, ...(totals ? [{ label: 'Net value', value: totals }] : []), ...(completed !== null ? [{ label: 'Completed, not listed', value: String(completed) }] : [])],
+    [
+      { key: 'salesDocument', label: 'Sales Document' }, { key: 'type', label: 'Type' }, { key: 'created', label: 'Created' }, { key: 'soldTo', label: 'Sold-to Party' },
+      { key: 'creditAccount', label: 'Credit Account' }, { key: 'creditControlArea', label: 'Credit Control Area' }, { key: 'salesOrg', label: 'Sales Org' },
+      { key: 'netValue', label: 'Net Value' }, { key: 'currency', label: 'Currency' }, { key: 'creditStatus', label: 'Credit Status' }, { key: 'overallStatus', label: 'Overall Status' },
+      { key: 'nextCheck', label: 'Next Check' }, { key: 'releasedOn', label: 'Released On' }
+    ],
+    rows,
+    'Read live from S/4HANA VBAK (read-only): credit status B/C and overall status not completed \u2014 the same documents transaction VKM1 lists; customer names from KNA1, texts from TVAKT/DD07T.'
+  );
+  if (rows.length > 25) Object.assign(report.toolResults[0].data, { pageSize: 25, downloadable: true });
+  return report;
+}
+
 // House bank accounts per company code from the released CDS view I_HouseBankAccountLinkage (read-only SQL);
 // no API_HOUSEBANKACCOUNT OData service is deployed in this landscape.
 async function buildCompanyCodeBankAccountReport(query: string): Promise<{ text: string; toolResults: ToolResult[] }> {
@@ -15272,6 +15327,16 @@ async function processSapQueryCore(
     // button's fixed prefix, or a clear direct mention of "hana database"/"hana sql") so it can
     // NEVER collide with any of the dozens of existing OData-based classifiers further down this
     // function — this is a brand-new capability, not a replacement for any existing module.
+    // Credit-blocked sales documents per credit control area, selected like VKM1 (blocked SD documents):
+    // credit status not OK / partially OK and the document not yet completed. Narrow trigger, S/4HANA only.
+    if (backendTarget !== 'ECC' && !images?.length && /\bcredit\s*control\s*area\b/i.test(query) && /credit[\s-]*(block|hold)|\bblocked\b|\bvkm1\b/i.test(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched a credit-blocked documents request (VKM1 logic) for query "${truncatedQueryPreview}".`);
+      onAgentUpdate?.('Agent Router', 'Reading live credit-blocked sales documents from S/4HANA (VBAK credit status, read-only)...');
+      const creditReport = await buildCreditBlockedDocumentsReport(query);
+      emitClosingPipelineStages();
+      return creditReport;
+    }
+
     const isHanaDbIntelligenceIntent = backendTarget !== 'ECC' && !images?.length && (
       normalizedForReport.startsWith('hana db intelligence') ||
       normalizedForReport.includes('hana database') ||
