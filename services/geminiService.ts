@@ -12798,6 +12798,117 @@ async function buildHrCompanyCodeReport(query: string): Promise<{ text: string; 
   return report;
 }
 
+// Open AR balances per customer from real open customer line items (released CDS I_OperationalAcctgDocItem:
+// account type D, not cleared), with the overdue part measured against the S/4HANA system date.
+async function buildOpenArBalancesReport(query: string): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const cc = (query.match(/\bcompany\s*code\b\s*[:#]?\s*([A-Za-z0-9]{4})\b/i)?.[1] || '').toUpperCase();
+  const topN = Number(query.match(/\btop\s*(\d{1,3})\b/i)?.[1] || 0);
+  const esc = (v: string) => v.replace(/'/g, "''");
+  const base = `FROM I_OPERATIONALACCTGDOCITEM WHERE ${cc ? `COMPANYCODE = '${esc(cc)}' AND ` : ''}FINANCIALACCOUNTTYPE = 'D' AND CLEARINGACCOUNTINGDOCUMENT = ''`;
+  const up = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toUpperCase(), String(v ?? '').trim()]));
+  // SAP returns negative amounts with a trailing minus (e.g. "120.00-").
+  const num = (v: unknown) => { const s = String(v ?? '').trim(); const n = Number(s.endsWith('-') ? `-${s.slice(0, -1)}` : s); return Number.isFinite(n) ? n : 0; };
+  const res: any = await executeReadOnlySelect(`SELECT CUSTOMER, COMPANYCODE, COMPANYCODECURRENCY, SUM( AMOUNTINCOMPANYCODECURRENCY ) AS BAL, COUNT(*) AS N, MIN( NETDUEDATE ) AS EARLIESTDUE ${base} GROUP BY CUSTOMER, COMPANYCODE, COMPANYCODECURRENCY ORDER BY BAL DESCENDING`, 20000);
+  if (!res || 'error' in res) {
+    return { text: `Open AR balances could not be read live from S/4HANA (I_OperationalAcctgDocItem): ${String(res?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+  }
+  const groups = (res.rows || []).map(up);
+  const od: any = await executeReadOnlySelect(`SELECT CUSTOMER, COMPANYCODE, SUM( AMOUNTINCOMPANYCODECURRENCY ) AS BAL, COUNT(*) AS N ${base} AND NETDUEDATE < @sy-datum GROUP BY CUSTOMER, COMPANYCODE`, 20000);
+  const overdueOk = od && !('error' in od);
+  const overdue = new Map<string, { bal: number; n: number }>(overdueOk ? (od.rows || []).map(up).map((r: any) => [`${r.CUSTOMER}|${r.COMPANYCODE}`, { bal: num(r.BAL), n: num(r.N) }]) : []);
+  const kunnrs = [...new Set(groups.map((g: any) => g.CUSTOMER).filter(Boolean))] as string[];
+  const names = new Map<string, string>();
+  for (let i = 0; i < kunnrs.length; i += 100) {
+    const r: any = await executeReadOnlySelect(`SELECT KUNNR, NAME1 FROM KNA1 WHERE KUNNR IN ( ${kunnrs.slice(i, i + 100).map(k => `'${esc(k)}'`).join(', ')} )`, 5000);
+    if (r && !('error' in r)) for (const x of (r.rows || []).map(up)) names.set(x.KUNNR, x.NAME1);
+  }
+  const money = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const day = (s: string) => /^\d{8}$/.test(s) && s !== '00000000' ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : '\u2014';
+  const all = groups.map((g: any, i: number) => {
+    const o = overdue.get(`${g.CUSTOMER}|${g.COMPANYCODE}`);
+    return {
+      rank: String(i + 1), customer: g.CUSTOMER.replace(/^0+(?=\d)/, ''), name: names.get(g.CUSTOMER) || '\u2014', companyCode: g.COMPANYCODE,
+      openBalance: money(num(g.BAL)), currency: g.COMPANYCODECURRENCY, openItems: g.N,
+      overdue: overdueOk ? money(o?.bal || 0) : '\u2014', overdueItems: overdueOk ? String(o?.n || 0) : '\u2014', earliestDue: day(g.EARLIESTDUE),
+    };
+  });
+  const rows = topN ? all.slice(0, topN) : all;
+  const totals = [...groups.reduce((m: Map<string, number>, g: any) => m.set(g.COMPANYCODECURRENCY, (m.get(g.COMPANYCODECURRENCY) || 0) + num(g.BAL)), new Map<string, number>())].map(([c, v]) => `${money(v)} ${c}`).join(', ');
+  const items = groups.reduce((s: number, g: any) => s + num(g.N), 0);
+  const scope = cc ? `company code ${cc}` : 'all company codes';
+  const listed = rows.slice(0, 10).map((r: any) => `${r.rank}. ${r.customer} ${r.name !== '\u2014' ? r.name : ''} \u2014 ${r.openBalance} ${r.currency}`.replace(/\s+\u2014/, ' \u2014')).join('; ');
+  const text = all.length
+    ? `Open AR balances for ${scope}, largest first (live open customer items): ${listed}${rows.length > 10 ? ' \u2026 (see table)' : ''}. Total open AR ${totals} across ${all.length} customer(s) and ${items} open item(s).`
+    : `There are no open customer items in ${scope} (live I_OperationalAcctgDocItem).`;
+  const report = buildMmReportResult('arLiveData', text,
+    `Open AR Balances by Customer \u2014 ${cc ? `Company Code ${cc}` : 'All Company Codes'}${topN ? ` (Top ${topN})` : ''}`,
+    [{ label: 'Customers with open AR', value: String(all.length) }, { label: 'Open items', value: String(items) }, ...(totals ? [{ label: 'Total open AR', value: totals }] : [])],
+    [
+      { key: 'rank', label: '#' }, { key: 'customer', label: 'Customer' }, { key: 'name', label: 'Name' }, { key: 'companyCode', label: 'Company Code' },
+      { key: 'openBalance', label: 'Open Balance' }, { key: 'currency', label: 'Currency' }, { key: 'openItems', label: 'Open Items' },
+      { key: 'overdue', label: 'Overdue Amount' }, { key: 'overdueItems', label: 'Overdue Items' }, { key: 'earliestDue', label: 'Earliest Net Due' }
+    ],
+    rows,
+    `Read live from S/4HANA open customer line items (released CDS I_OperationalAcctgDocItem: account type D, not yet cleared), summed per customer in company-code currency; credit items reduce the balance. Overdue = net due date before the S/4HANA system date${overdueOk ? '' : ' (overdue split could not be read)'}; customer names from KNA1.`
+  );
+  if (rows.length > 25) Object.assign(report.toolResults[0].data, { pageSize: 25, downloadable: true });
+  return report;
+}
+
+// Sales orders created in a period, read live from API_SALES_ORDER_SRV/A_SalesOrder by CreationDate (no billing data).
+async function buildSalesOrdersCreatedReport(rawRange: { from: string; to: string; label: string }): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const range = { ...rawRange, label: rawRange.label.replace(/\((\d{4}-\d{2}-\d{2}) to \1\)/, '($1)') };
+  const iso = (v: string) => `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`;
+  const select = 'SalesOrder,SalesOrderType,SalesOrganization,DistributionChannel,SoldToParty,PurchaseOrderByCustomer,CreationDate,CreatedByUser,RequestedDeliveryDate,TotalNetAmount,TransactionCurrency,OverallSDProcessStatus,OverallDeliveryStatus,TotalCreditCheckStatus';
+  const orders: any[] = [];
+  for (let page = 0; page < 20; page++) {
+    const res = await sapApi.queryS8HOData('API_SALES_ORDER_SRV', 'A_SalesOrder',
+      `$filter=CreationDate ge datetime'${iso(range.from)}T00:00:00' and CreationDate le datetime'${iso(range.to)}T23:59:59'&$select=${select}&$orderby=SalesOrder desc&$top=1000&$skip=${page * 1000}`);
+    if (!Array.isArray(res)) {
+      return { text: `The sales orders created ${range.label} could not be read live from S/4HANA (API_SALES_ORDER_SRV/A_SalesOrder): ${String(res?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+    }
+    orders.push(...res);
+    if (res.length < 1000) break;
+  }
+  const parties = [...new Set(orders.map(o => String(o.SoldToParty || '')).filter(Boolean))];
+  const names = new Map<string, string>();
+  for (let i = 0; i < parties.length; i += 20) {
+    const bp = await sapApi.queryS8HOData('API_BUSINESS_PARTNER', 'A_BusinessPartner', `$filter=${parties.slice(i, i + 20).map(p => `BusinessPartner eq '${p.replace(/'/g, "''")}'`).join(' or ')}&$select=BusinessPartner,BusinessPartnerFullName&$top=20`);
+    if (Array.isArray(bp)) for (const b of bp) names.set(String(b.BusinessPartner), String(b.BusinessPartnerFullName || ''));
+  }
+  const dash = '\u2014';
+  const day = (v: any) => { const s = odataDateToIso(v); return s && !s.startsWith('1970') ? s : dash; };
+  const status = (v: any) => ({ A: 'Not yet processed', B: 'Partially processed', C: 'Completely processed' } as Record<string, string>)[String(v || '')] || (v ? String(v) : dash);
+  const credit = (v: any) => ({ A: 'Approved', B: 'Blocked', C: 'Partially approved', D: 'Released' } as Record<string, string>)[String(v || '')] || (v ? String(v) : 'Not checked');
+  const rows = orders.map(o => ({
+    salesOrder: String(o.SalesOrder || ''), type: o.SalesOrderType || dash, created: day(o.CreationDate), createdBy: o.CreatedByUser || dash,
+    soldTo: `${o.SoldToParty || dash}${names.get(String(o.SoldToParty)) ? ` ${names.get(String(o.SoldToParty))}` : ''}`,
+    customerPo: o.PurchaseOrderByCustomer || dash, salesOrg: `${o.SalesOrganization || ''}${o.DistributionChannel ? `/${o.DistributionChannel}` : ''}` || dash,
+    netValue: Number(o.TotalNetAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), currency: o.TransactionCurrency || dash,
+    requestedDelivery: day(o.RequestedDeliveryDate), overallStatus: status(o.OverallSDProcessStatus), deliveryStatus: status(o.OverallDeliveryStatus), creditStatus: credit(o.TotalCreditCheckStatus),
+  }));
+  const totals = [...orders.reduce((m: Map<string, number>, o: any) => m.set(o.TransactionCurrency, (m.get(o.TransactionCurrency) || 0) + Number(o.TotalNetAmount || 0)), new Map<string, number>())]
+    .map(([c, v]) => `${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${c}`).join(', ');
+  const shown = rows.slice(0, 50).map(r => `${r.salesOrder} (${r.soldTo}, ${r.netValue} ${r.currency})`).join('; ');
+  const text = rows.length
+    ? `${rows.length} sales order(s) were created ${range.label} in S/4HANA${totals ? `, total net value ${totals}` : ''}: ${shown}${rows.length > 50 ? ` \u2026 and ${rows.length - 50} more in the table below` : ''}.`
+    : `No sales order was created ${range.label} in S/4HANA (live A_SalesOrder by creation date).`;
+  const report = buildMmReportResult('querySalesOrdersCreated', text,
+    `Sales Orders Created \u2014 ${range.label}`,
+    [{ label: 'Sales orders', value: String(rows.length) }, ...(totals ? [{ label: 'Net value', value: totals }] : [])],
+    [
+      { key: 'salesOrder', label: 'Sales Order' }, { key: 'type', label: 'Type' }, { key: 'created', label: 'Created On' }, { key: 'createdBy', label: 'Created By' },
+      { key: 'soldTo', label: 'Sold-to Party' }, { key: 'customerPo', label: 'Customer PO' }, { key: 'salesOrg', label: 'Sales Org / Channel' },
+      { key: 'netValue', label: 'Net Value' }, { key: 'currency', label: 'Currency' }, { key: 'requestedDelivery', label: 'Requested Delivery' },
+      { key: 'overallStatus', label: 'Overall Status' }, { key: 'deliveryStatus', label: 'Delivery Status' }, { key: 'creditStatus', label: 'Credit Status' }
+    ],
+    rows,
+    `Read live from S/4HANA API_SALES_ORDER_SRV/A_SalesOrder by creation date (${range.label}, S/4HANA system date); customer names from API_BUSINESS_PARTNER. Billing documents are not used.`
+  );
+  if (rows.length > 25) Object.assign(report.toolResults[0].data, { pageSize: 25, downloadable: true });
+  return report;
+}
+
 // VKM1-equivalent list of credit-blocked SD documents read live from VBAK (credit status B/C, overall status not completed).
 async function buildCreditBlockedDocumentsReport(query: string): Promise<{ text: string; toolResults: ToolResult[] }> {
   const kkber = (query.match(/\bcredit\s*control\s*area\s*[:#]?\s*([A-Za-z0-9]{1,4})\b/i)?.[1] || '').toUpperCase();
@@ -16554,6 +16665,19 @@ async function processSapQueryCore(
       return buildCdsViewsUsedAnswer();
     }
 
+    // "List sales orders created today / yesterday / this week ...": the actual order documents from A_SalesOrder
+    // by creation date (S/4HANA system date), not the billing-based executive revenue digest below.
+    if (backendTarget !== 'ECC' && !images?.length && /\bsales\s*orders?\b/i.test(query) && /\b(created|entered|new|placed|booked|raised)\b/i.test(query) && !/\b(revenue|billing|invoice|margin|forecast)\b/i.test(query)) {
+      const createdRange = await resolveIdocDateRange(query);
+      if (createdRange) {
+        onAgentUpdate?.('Intent + Entity Resolution', `Matched a "sales orders created in a period" request (${createdRange.label}).`);
+        onAgentUpdate?.('Agent Router', 'Reading the live sales orders by creation date (API_SALES_ORDER_SRV/A_SalesOrder)...');
+        const createdReport = await buildSalesOrdersCreatedReport(createdRange);
+        emitClosingPipelineStages();
+        return createdReport;
+      }
+    }
+
     // Executive Sales Intelligence intents — broad exec-style phrasing, all served by one shared
     // live revenue/customer/product/margin/risk computation with tailored per-question text.
     const isExecutiveSalesIntelligenceIntent = backendTarget !== 'ECC' && !images?.length && (
@@ -16889,6 +17013,15 @@ async function processSapQueryCore(
         emitClosingPipelineStages();
         return { text: `Could not build a live proposal for "${catalogEntry.title}": ${err?.message || String(err)}`, toolResults: [] };
       }
+    }
+
+    // Open AR balances by customer (real open customer items), e.g. "top largest open AR balances for company code 1010".
+    if (backendTarget !== 'ECC' && !images?.length && (/\bA\/?R\b/.test(query) || /accounts?\s+receivables?|\breceivables?\b/i.test(query)) && /\b(balances?|open\s+items?|outstanding)\b/i.test(query) && !/\b(vendor|supplier|payables?|A\/?P)\b/i.test(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an open accounts-receivable balances request for query "${truncatedQueryPreview}".`);
+      onAgentUpdate?.('Agent Router', 'Reading live open customer items (I_OperationalAcctgDocItem, read-only)...');
+      const arReport = await buildOpenArBalancesReport(query);
+      emitClosingPipelineStages();
+      return arReport;
     }
 
     // Live S/4HANA HR (Workforce/HCM) intercepts — scoped to backendTarget !== 'ECC'. Covers
