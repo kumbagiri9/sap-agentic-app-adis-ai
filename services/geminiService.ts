@@ -12909,6 +12909,191 @@ async function buildSalesOrdersCreatedReport(rawRange: { from: string; to: strin
   return report;
 }
 
+// Delivery / billing / credit blocks on one sales document with effect, evidence-based root cause and fix options (live read-only SQL).
+async function buildSalesOrderBlockDiagnosis(orderNo: string): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const esc = (v: string) => v.replace(/'/g, "''");
+  const up = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toUpperCase(), String(v ?? '').trim()]));
+  const sel = async (sql: string, n = 500): Promise<any[]> => { const r: any = await executeReadOnlySelect(sql, n); return r && !('error' in r) ? (r.rows || []).map(up) : []; };
+  const inList = (vals: string[]) => vals.map(v => `'${esc(v)}'`).join(', ');
+  const vbeln = /^\d+$/.test(orderNo) ? orderNo.padStart(10, '0') : orderNo.toUpperCase();
+  const headRes: any = await executeReadOnlySelect(`SELECT VBELN, AUART, ERDAT, ERZET, ERNAM, KUNNR, VKORG, VTWEG, SPART, LIFSK, FAKSK, CMGST, GBSTK, LFSTK, NETWR, WAERK FROM VBAK WHERE VBELN = '${esc(vbeln)}'`, 1);
+  if (!headRes || 'error' in headRes) {
+    return { text: `Sales document ${orderNo} could not be read live from S/4HANA (VBAK): ${String(headRes?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+  }
+  const h: any = (headRes.rows || []).map(up)[0];
+  if (!h) return { text: `Sales document ${orderNo} does not exist in S/4HANA (live VBAK).`, toolResults: [] };
+  const doc = h.VBELN.replace(/^0+(?=\d)/, '');
+  const dash = '\u2014';
+  const day = (s: string) => /^\d{8}$/.test(s) && s !== '00000000' ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : dash;
+  const tm = (s: string) => /^\d{6}$/.test(s) ? `${s.slice(0, 2)}:${s.slice(2, 4)}:${s.slice(4, 6)}` : '';
+  const items = await sel(`SELECT POSNR, MATNR, PSTYV, FAKSP FROM VBAP WHERE VBELN = '${esc(vbeln)}'`);
+  const lines = await sel(`SELECT POSNR, ETENR, ETTYP, LIFSP FROM VBEP WHERE VBELN = '${esc(vbeln)}' AND LIFSP <> ''`);
+  const partners = await sel(`SELECT PARVW, KUNNR FROM VBPA WHERE VBELN = '${esc(vbeln)}' AND POSNR = '000000' AND PARVW IN ( 'AG', 'WE' )`);
+  const soldTo = partners.find(p => p.PARVW === 'AG')?.KUNNR || h.KUNNR;
+  const shipTo = partners.find(p => p.PARVW === 'WE')?.KUNNR || '';
+  const custs = [...new Set([soldTo, shipTo].filter(Boolean))];
+  const kna1 = new Map((custs.length ? await sel(`SELECT KUNNR, NAME1, LIFSD, FAKSD FROM KNA1 WHERE KUNNR IN ( ${inList(custs)} )`) : []).map(r => [r.KUNNR, r]));
+  const knvv = new Map((custs.length ? await sel(`SELECT KUNNR, LIFSD, FAKSD FROM KNVV WHERE KUNNR IN ( ${inList(custs)} ) AND VKORG = '${esc(h.VKORG)}' AND VTWEG = '${esc(h.VTWEG)}' AND SPART = '${esc(h.SPART)}'`) : []).map(r => [r.KUNNR, r]));
+  const tvak: any = (await sel(`SELECT LIFSK, FAKSK FROM TVAK WHERE AUART = '${esc(h.AUART)}'`, 1))[0] || {};
+  const typeText = (await sel(`SELECT BEZEI FROM TVAKT WHERE SPRAS = @sy-langu AND AUART = '${esc(h.AUART)}'`, 1))[0]?.BEZEI || '';
+  const changes = await sel(`SELECT H.USERNAME, H.UDATE, H.UTIME, H.TCODE, P.TABNAME, P.TABKEY, P.FNAME, P.VALUE_OLD, P.VALUE_NEW FROM CDHDR AS H INNER JOIN CDPOS AS P ON P.OBJECTCLAS = H.OBJECTCLAS AND P.OBJECTID = H.OBJECTID AND P.CHANGENR = H.CHANGENR WHERE H.OBJECTCLAS = 'VERKBELEG' AND H.OBJECTID = '${esc(vbeln)}' AND P.FNAME IN ( 'LIFSK', 'LIFSP', 'FAKSK', 'FAKSP', 'CMGST' ) ORDER BY H.UDATE, H.UTIME`, 500);
+  const delCodes = [...new Set([h.LIFSK, ...lines.map(l => l.LIFSP)].filter(Boolean))];
+  const bilCodes = [...new Set([h.FAKSK, ...items.map(i => i.FAKSP)].filter(Boolean))];
+  const delText = new Map((delCodes.length ? await sel(`SELECT LIFSP, VTEXT FROM TVLST WHERE SPRAS = @sy-langu AND LIFSP IN ( ${inList(delCodes)} )`) : []).map(r => [r.LIFSP, r.VTEXT]));
+  const bilText = new Map((bilCodes.length ? await sel(`SELECT FAKSP, VTEXT FROM TVFST WHERE SPRAS = @sy-langu AND FAKSP IN ( ${inList(bilCodes)} )`) : []).map(r => [r.FAKSP, r.VTEXT]));
+  // What each delivery block code stops is configured in TVLS (OVLS); flag labels come from the data dictionary.
+  const tvls = new Map((delCodes.length ? await sel(`SELECT * FROM TVLS WHERE LIFSP IN ( ${inList(delCodes)} )`) : []).map(r => [r.LIFSP, r]));
+  const flagLabel = new Map((delCodes.length ? await sel(`SELECT ROLLNAME, DDTEXT, SCRTEXT_L FROM DD04T WHERE DDLANGUAGE = @sy-langu AND AS4LOCAL = 'A' AND ROLLNAME IN ( SELECT ROLLNAME FROM DD03L WHERE TABNAME = 'TVLS' AND AS4LOCAL = 'A' )`, 50) : []).map(r => [r.ROLLNAME, r.SCRTEXT_L || r.DDTEXT]));
+  const effects = (code: string) => { const t: any = tvls.get(code); return t ? Object.entries(t).filter(([k, v]) => v === 'X' && k !== 'MANDT').map(([k]) => flagLabel.get(k) || k) : []; };
+  const linesWithTvep = lines.filter(l => l.ETTYP);
+  const tvep = new Map((linesWithTvep.length ? await sel(`SELECT ETTYP, LIFSP FROM TVEP WHERE ETTYP IN ( ${inList([...new Set(linesWithTvep.map(l => l.ETTYP))])} )`) : []).map(r => [r.ETTYP, r.LIFSP]));
+  const itemCats = [...new Set(items.filter(i => i.FAKSP).map(i => i.PSTYV).filter(Boolean))];
+  const tvap = new Map((itemCats.length ? await sel(`SELECT PSTYV, FAKSP FROM TVAP WHERE PSTYV IN ( ${inList(itemCats)} )`) : []).map(r => [r.PSTYV, r.FAKSP]));
+  const domText = async (field: string) => {
+    const dom = (await sel(`SELECT DOMNAME FROM DD03L WHERE TABNAME = 'VBAK' AND FIELDNAME = '${field}' AND AS4LOCAL = 'A'`, 1))[0]?.DOMNAME;
+    return new Map(dom ? (await sel(`SELECT DOMVALUE_L, DDTEXT FROM DD07T WHERE DOMNAME = '${esc(dom)}' AND DDLANGUAGE = @sy-langu AND AS4LOCAL = 'A'`)).map(r => [r.DOMVALUE_L, r.DDTEXT]) : []);
+  };
+  const cmT = await domText('CMGST'), stT = await domText('GBSTK');
+  const name = (k: string) => `${k}${kna1.get(k)?.NAME1 ? ` ${kna1.get(k).NAME1}` : ''}`;
+  const created = `created by ${h.ERNAM || dash} on ${day(h.ERDAT)} ${tm(h.ERZET)}`.trim();
+  type Src = { value: string; label: string };
+  const rootCause = (field: string, keySuffix: string, code: string, sources: Src[]) => {
+    const set = changes.filter(c => c.FNAME === field && c.TABKEY.endsWith(keySuffix) && c.VALUE_NEW === code).pop();
+    if (set) return { text: `Set by user ${set.USERNAME} on ${day(set.UDATE)} ${tm(set.UTIME)}${set.TCODE ? ` in ${set.TCODE}` : ''} (changed from ${set.VALUE_OLD || 'blank'} to ${code}), per the order change log.`, user: `${set.USERNAME}, who set it`, source: '' };
+    const src = sources.find(s => s.value === code);
+    if (src) return { text: `Proposed automatically from ${src.label}, which carries the same code ${code}. No later change to it is logged.`, user: '', source: src.label };
+    return { text: `Present since the order was ${created}. The change log has no entry adding it later, and none of the possible default sources carries this code today (${sources.map(s => `${s.label}: ${s.value || 'none'}`).join('; ')}), so it was entered when the order was created \u2014 keyed in by the user or set by a create-time enhancement in this system.`, user: h.ERNAM ? `${h.ERNAM}, who created the order` : '', source: '' };
+  };
+  const custSources = (field: 'LIFSD' | 'FAKSD', who: string[]): Src[] => who.filter(Boolean).flatMap(k => [
+    { value: knvv.get(k)?.[field] || '', label: `customer ${k} sales area ${h.VKORG}/${h.VTWEG}/${h.SPART}` },
+    { value: kna1.get(k)?.[field] || '', label: `customer ${k} central block` },
+  ]);
+  type Finding = { level: string; blockType: string; code: string; description: string; effect: string; rootCause: string; fix: string[] };
+  const findings: Finding[] = [];
+  const custFix = (src: string, what: string) => src.startsWith('customer') ? [`Remove the ${what} in the customer master too (BP, customer role \u2192 sales area data or Status tab), otherwise new orders for this customer get it again.`] : [];
+  if (h.LIFSK) {
+    const rc = rootCause('LIFSK', vbeln, h.LIFSK, [{ value: tvak.LIFSK || '', label: `order type ${h.AUART} default` }, ...custSources('LIFSD', [soldTo, shipTo !== soldTo ? shipTo : ''])]);
+    findings.push({
+      level: 'Order header', blockType: 'Delivery block', code: h.LIFSK, description: delText.get(h.LIFSK) || dash, effect: effects(h.LIFSK).join(', ') || dash, rootCause: rc.text,
+      fix: [
+        `If the reason "${delText.get(h.LIFSK) || h.LIFSK}" still applies, keep the block until the responsible team clears it${rc.user ? ` (check with ${rc.user})` : ''}. VA14L lists all sales documents blocked for delivery.`,
+        `To release: VA02 \u2192 order ${doc} \u2192 Sales tab (header) \u2192 clear "Delivery Block" \u2192 Save. This needs change authorization for order type ${h.AUART} and sales org ${h.VKORG} (V_VBAK_AAT, V_VBAK_VKO, activity 02).`,
+        ...(rc.source.startsWith('order type') ? [`Order type ${h.AUART} proposes this block on every new order \u2014 change the default in VOV8 (customizing, via transport) if that is not intended.`] : []),
+        ...custFix(rc.source, 'delivery block'),
+        'After the release, create the delivery (VL01N or the delivery due list VL10A). What each block code stops is configured in OVLS (Define Reasons for Blocking in Shipping).',
+      ],
+    });
+  }
+  for (const l of lines) {
+    const rc = rootCause('LIFSP', `${vbeln}${l.POSNR}${l.ETENR}`, l.LIFSP, [{ value: tvep.get(l.ETTYP) || '', label: `schedule line category ${l.ETTYP} default` }]);
+    findings.push({
+      level: `Item ${l.POSNR.replace(/^0+/, '')} schedule line ${l.ETENR.replace(/^0+/, '')}`, blockType: 'Delivery block', code: l.LIFSP, description: delText.get(l.LIFSP) || dash, effect: effects(l.LIFSP).join(', ') || dash, rootCause: rc.text,
+      fix: [
+        `To release: VA02 \u2192 order ${doc} \u2192 item ${l.POSNR.replace(/^0+/, '')} \u2192 Schedule lines tab \u2192 clear "Delivery Block" \u2192 Save.`,
+        ...(rc.source ? [`Schedule line category ${l.ETTYP} proposes this block \u2014 change it in VOV6 (customizing) if that is not intended.`] : []),
+      ],
+    });
+  }
+  if (h.FAKSK) {
+    const rc = rootCause('FAKSK', vbeln, h.FAKSK, [{ value: tvak.FAKSK || '', label: `order type ${h.AUART} default` }, ...custSources('FAKSD', [soldTo])]);
+    findings.push({
+      level: 'Order header', blockType: 'Billing block', code: h.FAKSK, description: bilText.get(h.FAKSK) || dash, effect: 'Billing document cannot be created', rootCause: rc.text,
+      fix: [
+        `To release: VA02 \u2192 order ${doc} \u2192 Billing tab (header) \u2192 clear "Billing Block" \u2192 Save, or release it in V.23 (sales orders blocked for billing).`,
+        ...(rc.source.startsWith('order type') ? [`Order type ${h.AUART} proposes this billing block \u2014 change the default in VOV8 (customizing) if that is not intended.`] : []),
+        ...custFix(rc.source, 'billing block'),
+      ],
+    });
+  }
+  for (const i of items.filter(x => x.FAKSP)) {
+    const rc = rootCause('FAKSP', `${vbeln}${i.POSNR}`, i.FAKSP, [{ value: tvap.get(i.PSTYV) || '', label: `item category ${i.PSTYV} default` }]);
+    findings.push({
+      level: `Item ${i.POSNR.replace(/^0+/, '')}`, blockType: 'Billing block', code: i.FAKSP, description: bilText.get(i.FAKSP) || dash, effect: 'Item cannot be billed', rootCause: rc.text,
+      fix: [
+        `To release: VA02 \u2192 order ${doc} \u2192 item ${i.POSNR.replace(/^0+/, '')} \u2192 Billing tab \u2192 clear "Billing Block" \u2192 Save.`,
+        ...(rc.source ? [`Item category ${i.PSTYV} proposes this billing block \u2014 change it in VOV7 (customizing) if that is not intended.`] : []),
+      ],
+    });
+  }
+  if (['B', 'C'].includes(h.CMGST)) {
+    const rc = rootCause('CMGST', vbeln, h.CMGST, []);
+    findings.push({
+      level: 'Order header', blockType: 'Credit block', code: h.CMGST, description: cmT.get(h.CMGST) || dash, effect: 'Delivery and goods issue are blocked by the credit check', rootCause: rc.text.replace(/ The change log.*$/, ' The credit check of the order did not pass.'),
+      fix: [
+        'Review and release the order in VKM1 (blocked SD documents) after the credit decision; with SAP Credit Management also check the credit case (UKM_CASE) and the credit limit in the business partner credit segment.',
+      ],
+    });
+  }
+  const removed = changes.filter(c => ['LIFSK', 'LIFSP', 'FAKSK', 'FAKSP'].includes(c.FNAME) && c.VALUE_OLD && !c.VALUE_NEW);
+  const kind = (f: string) => f.startsWith('LIF') ? 'delivery block' : 'billing block';
+  const removedText = removed.map(c => `${kind(c.FNAME)} ${c.VALUE_OLD}${(c.FNAME.startsWith('LIF') ? delText : bilText).get(c.VALUE_OLD) ? ` (${(c.FNAME.startsWith('LIF') ? delText : bilText).get(c.VALUE_OLD)})` : ''} removed by ${c.USERNAME} on ${day(c.UDATE)} ${tm(c.UTIME)}${c.TCODE ? ` in ${c.TCODE}` : ''}`);
+  const value = `${Number(h.NETWR || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${h.WAERK}`;
+  const intro = `**Sales order ${doc}** (${h.AUART}${typeText ? ` ${typeText}` : ''}, sold-to ${name(soldTo)}, ${value}, ${created}; overall status ${h.GBSTK || dash}${stT.get(h.GBSTK) ? ` ${stT.get(h.GBSTK)}` : ''}, delivery status ${h.LFSTK || dash}${stT.get(h.LFSTK) ? ` ${stT.get(h.LFSTK)}` : ''})`;
+  const text = findings.length
+    ? `${intro} has ${findings.length} active block(s):\n\n${findings.map((f, i) => `**${i + 1}. ${f.blockType} ${f.code} \u2014 ${f.description}** (${f.level})\n- **What it stops:** ${f.effect}\n- **Root cause:** ${f.rootCause}\n- **How to fix:**\n${f.fix.map(x => `  - ${x}`).join('\n')}`).join('\n\n')}${!findings.some(f => f.blockType === 'Billing block') ? '\n\nNo billing block is set.' : ''}${!findings.some(f => f.blockType === 'Credit block') ? ` Credit status: ${h.CMGST ? `${h.CMGST}${cmT.get(h.CMGST) ? ` ${cmT.get(h.CMGST)}` : ''}` : 'not checked'} (no credit block).` : ''}${removedText.length ? `\n\nEarlier blocks in the change log: ${removedText.join('; ')}.` : ''}`
+    : `${intro} has **no delivery, billing or credit block** right now (live VBAK/VBAP/VBEP). Credit status: ${h.CMGST ? `${h.CMGST}${cmT.get(h.CMGST) ? ` ${cmT.get(h.CMGST)}` : ''}` : 'not checked'}.${removedText.length ? ` Change log: ${removedText.join('; ')}.` : ' The change log has no record of a block being set or removed.'}`;
+  const report = buildMmReportResult('salesBlockLiveData', text,
+    `Block Diagnosis \u2014 Sales Order ${doc}`,
+    [{ label: 'Active blocks', value: String(findings.length) }, { label: 'Sold-to', value: name(soldTo) }, { label: 'Net value', value }, { label: 'Created', value: `${day(h.ERDAT)} ${h.ERNAM}` }],
+    [
+      { key: 'level', label: 'Where' }, { key: 'blockType', label: 'Block' }, { key: 'code', label: 'Code' }, { key: 'description', label: 'Reason' },
+      { key: 'effect', label: 'What it stops' }, { key: 'rootCause', label: 'Root cause' }, { key: 'fix', label: 'How to fix' }
+    ],
+    findings.map(f => ({ ...f, fix: f.fix.join(' ') })),
+    'Read live from S/4HANA (read-only): VBAK/VBAP/VBEP block fields, TVLST/TVFST reason texts, TVLS block effects, change log CDHDR/CDPOS, defaults from TVAK/TVEP/TVAP and the customer master KNA1/KNVV.'
+  );
+  return report;
+}
+
+// Sales documents on a delivery block (header or schedule line), optionally by creation date; same scope as VA14L (open documents).
+async function buildDeliveryBlockedOrdersReport(range: { from: string; to: string; label: string } | null): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const esc = (v: string) => v.replace(/'/g, "''");
+  const up = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toUpperCase(), String(v ?? '').trim()]));
+  const sel = async (sql: string, n = 5000): Promise<any[]> => { const r: any = await executeReadOnlySelect(sql, n); return r && !('error' in r) ? (r.rows || []).map(up) : []; };
+  const label = range ? range.label.replace(/\((\d{4}-\d{2}-\d{2}) to \1\)/, '($1)') : '';
+  const dateWhere = range ? ` AND A.ERDAT BETWEEN '${esc(range.from)}' AND '${esc(range.to)}'` : '';
+  const headRes: any = await executeReadOnlySelect(`SELECT A.VBELN, A.AUART, A.ERDAT, A.ERNAM, A.KUNNR, A.VKORG, A.NETWR, A.WAERK, A.LIFSK FROM VBAK AS A WHERE A.LIFSK <> '' AND A.GBSTK <> 'C'${dateWhere}`, 20000);
+  if (!headRes || 'error' in headRes) {
+    return { text: `Delivery-blocked sales documents could not be read live from S/4HANA (VBAK): ${String(headRes?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+  }
+  const heads = (headRes.rows || []).map(up);
+  const lines = await sel(`SELECT E.VBELN, E.POSNR, E.ETENR, E.LIFSP, A.AUART, A.ERDAT, A.ERNAM, A.KUNNR, A.VKORG, A.NETWR, A.WAERK FROM VBEP AS E INNER JOIN VBAK AS A ON A.VBELN = E.VBELN WHERE E.LIFSP <> '' AND A.GBSTK <> 'C'${dateWhere}`, 20000);
+  const all = [...heads.map((d: any) => ({ ...d, CODE: d.LIFSK, WHERE: 'Header' })), ...lines.map((d: any) => ({ ...d, CODE: d.LIFSP, WHERE: `Item ${d.POSNR.replace(/^0+/, '')} / schedule line ${d.ETENR.replace(/^0+/, '')}` }))]
+    .sort((a: any, b: any) => b.ERDAT.localeCompare(a.ERDAT) || b.VBELN.localeCompare(a.VBELN));
+  const codes = [...new Set(all.map((d: any) => d.CODE))] as string[];
+  const codeText = new Map((codes.length ? await sel(`SELECT LIFSP, VTEXT FROM TVLST WHERE SPRAS = @sy-langu AND LIFSP IN ( ${codes.map(c => `'${esc(c)}'`).join(', ')} )`) : []).map(r => [r.LIFSP, r.VTEXT]));
+  const kunnrs = [...new Set(all.map((d: any) => d.KUNNR).filter(Boolean))] as string[];
+  const names = new Map<string, string>();
+  for (let i = 0; i < kunnrs.length; i += 100) for (const r of await sel(`SELECT KUNNR, NAME1 FROM KNA1 WHERE KUNNR IN ( ${kunnrs.slice(i, i + 100).map(k => `'${esc(k)}'`).join(', ')} )`)) names.set(r.KUNNR, r.NAME1);
+  const dash = '\u2014';
+  const day = (s: string) => /^\d{8}$/.test(s) && s !== '00000000' ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : dash;
+  const rows = all.map((d: any) => ({
+    salesDocument: d.VBELN.replace(/^0+(?=\d)/, ''), type: d.AUART || dash, created: day(d.ERDAT), createdBy: d.ERNAM || dash,
+    soldTo: `${d.KUNNR}${names.get(d.KUNNR) ? ` ${names.get(d.KUNNR)}` : ''}`, salesOrg: d.VKORG || dash,
+    netValue: Number(d.NETWR || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), currency: d.WAERK || dash,
+    level: d.WHERE, block: `${d.CODE}${codeText.get(d.CODE) ? ` ${codeText.get(d.CODE)}` : ''}`,
+  }));
+  const docs = [...new Set(rows.map((r: any) => r.salesDocument))];
+  const summary = [...new Map(rows.map((r: any) => [`${r.salesDocument}|${r.block}|${r.level === 'Header' ? 'header' : 'item'}`, `${r.salesDocument} (${r.block}, ${r.level === 'Header' ? 'header' : 'schedule line'}, ${r.soldTo}, ${r.netValue} ${r.currency})`])).values()];
+  const scope = range ? ` created ${label}` : '';
+  const text = rows.length
+    ? `${docs.length} open sales document(s)${scope} are on a delivery block: ${summary.slice(0, 50).join('; ')}${summary.length > 50 ? ` \u2026 and ${summary.length - 50} more in the table below` : ''}. Ask "what is the delivery block on order <number>" for the root cause and fix options.`
+    : `No open sales document${scope} is on a delivery block in S/4HANA (live VBAK header and VBEP schedule-line blocks, documents not completed).`;
+  const report = buildMmReportResult('salesBlockLiveData', text,
+    `Sales Documents on Delivery Block${range ? ` \u2014 Created ${label}` : ' (VA14L view)'}`,
+    [{ label: 'Blocked documents', value: String(docs.length) }, { label: 'Block entries', value: String(rows.length) }],
+    [
+      { key: 'salesDocument', label: 'Sales Document' }, { key: 'type', label: 'Type' }, { key: 'created', label: 'Created' }, { key: 'createdBy', label: 'Created By' },
+      { key: 'soldTo', label: 'Sold-to Party' }, { key: 'salesOrg', label: 'Sales Org' }, { key: 'netValue', label: 'Net Value' }, { key: 'currency', label: 'Currency' },
+      { key: 'level', label: 'Where' }, { key: 'block', label: 'Delivery Block' }
+    ],
+    rows,
+    'Read live from S/4HANA (read-only): VBAK header delivery block and VBEP schedule-line delivery block on documents not yet completed (as VA14L); reason texts from TVLST, names from KNA1.'
+  );
+  if (rows.length > 25) Object.assign(report.toolResults[0].data, { pageSize: 25, downloadable: true });
+  return report;
+}
+
 // VKM1-equivalent list of credit-blocked SD documents read live from VBAK (credit status B/C, overall status not completed).
 async function buildCreditBlockedDocumentsReport(query: string): Promise<{ text: string; toolResults: ToolResult[] }> {
   const kkber = (query.match(/\bcredit\s*control\s*area\s*[:#]?\s*([A-Za-z0-9]{1,4})\b/i)?.[1] || '').toUpperCase();
@@ -15446,6 +15631,27 @@ async function processSapQueryCore(
       const creditReport = await buildCreditBlockedDocumentsReport(query);
       emitClosingPipelineStages();
       return creditReport;
+    }
+
+    // Sales order block questions (S/4HANA only). Change requests (remove/release/...) and "why can't it ship" keep their existing routes.
+    const isBlockQuestion = backendTarget !== 'ECC' && !images?.length
+      && /\b(delivery|billing|shipping|credit)[\s-]*(block|hold)s?\b|\bblock(ed|s)?\b|\bon\s+hold\b/i.test(query)
+      && !/\b(remove|release|clear|unblock|lift|delete|create|change|set|add|put|update|cancel)\b/i.test(query)
+      && !(/\bship(ped|ping|ment)?\b/i.test(query) && !/\bshipping[\s-]*block/i.test(query));
+    const blockOrderNo = isBlockQuestion ? (extractOrderId(query) || query.match(/\bso\s*[:#]?\s*(\d{3,10})\b/i)?.[1] || null) : null;
+    if (isBlockQuestion && blockOrderNo) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched a sales order block question for order ${blockOrderNo}.`);
+      onAgentUpdate?.('Agent Router', `Reading live blocks, change log and default sources for order ${blockOrderNo} from S/4HANA (read-only)...`);
+      const blockReport = await buildSalesOrderBlockDiagnosis(blockOrderNo);
+      emitClosingPipelineStages();
+      return blockReport;
+    }
+    if (isBlockQuestion && /\bdeliver(y|ies)[\s-]*blocks?\b/i.test(query) && /\b(orders?|sales\s*documents?)\b/i.test(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched a delivery-blocked sales documents request for query "${truncatedQueryPreview}".`);
+      onAgentUpdate?.('Agent Router', 'Reading live delivery blocks (VBAK header, VBEP schedule lines) from S/4HANA (read-only)...');
+      const blockedReport = await buildDeliveryBlockedOrdersReport(await resolveIdocDateRange(query));
+      emitClosingPipelineStages();
+      return blockedReport;
     }
 
     const isHanaDbIntelligenceIntent = backendTarget !== 'ECC' && !images?.length && (
