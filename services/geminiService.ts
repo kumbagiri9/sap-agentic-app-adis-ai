@@ -12888,6 +12888,71 @@ async function buildOpenArBalancesReport(query: string): Promise<{ text: string;
   return report;
 }
 
+// Overdue open customer items (net due date before the SAP system date) grouped by the customer's SAP Credit Management risk class.
+async function buildOverdueArByRiskReport(query: string): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const cc = (query.match(/\bcompany\s*code\s*[:#]?\s*((?=[A-Za-z]*\d)[A-Za-z0-9]{4})\b/i)?.[1] || '').toUpperCase();
+  const esc = (v: string) => v.replace(/'/g, "''");
+  const up = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toUpperCase(), String(v ?? '').trim()]));
+  const num = (v: unknown) => { const s = String(v ?? '').trim(); const n = Number(s.endsWith('-') ? `-${s.slice(0, -1)}` : s); return Number.isFinite(n) ? n : 0; };
+  const sel = async (sql: string, n = 5000): Promise<any[]> => { const r: any = await executeReadOnlySelect(sql, n); return r && !('error' in r) ? (r.rows || []).map(up) : []; };
+  const res: any = await executeReadOnlySelect(`SELECT CUSTOMER, COMPANYCODE, COMPANYCODECURRENCY, SUM( AMOUNTINCOMPANYCODECURRENCY ) AS BAL, COUNT(*) AS N, MIN( NETDUEDATE ) AS EARLIEST FROM I_OPERATIONALACCTGDOCITEM WHERE ${cc ? `COMPANYCODE = '${esc(cc)}' AND ` : ''}FINANCIALACCOUNTTYPE = 'D' AND CLEARINGACCOUNTINGDOCUMENT = '' AND NETDUEDATE < @sy-datum GROUP BY CUSTOMER, COMPANYCODE, COMPANYCODECURRENCY`, 20000);
+  const scope = cc ? `company code ${cc}` : 'all company codes';
+  if (!res || 'error' in res) {
+    return { text: `Overdue customer receivables for ${scope} could not be read live from S/4HANA (I_OperationalAcctgDocItem): ${String(res?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+  }
+  const groups = (res.rows || []).map(up);
+  const today = (await sel('SELECT DISTINCT @sy-datum AS D FROM T000', 1))[0]?.D || '';
+  const kunnrs = [...new Set(groups.map((g: any) => g.CUSTOMER))] as string[];
+  const risk = new Map<string, string>(), names = new Map<string, string>();
+  for (let i = 0; i < kunnrs.length; i += 100) {
+    const chunk = kunnrs.slice(i, i + 100).map(k => `'${esc(k)}'`).join(', ');
+    for (const r of await sel(`SELECT L~CUSTOMER, C~RISK_CLASS FROM CVI_CUST_LINK AS L INNER JOIN BUT000 AS B ON B~PARTNER_GUID = L~PARTNER_GUID INNER JOIN UKMBP_CMS AS C ON C~PARTNER = B~PARTNER WHERE L~CUSTOMER IN ( ${chunk} )`)) risk.set(r.CUSTOMER, r.RISK_CLASS);
+    for (const r of await sel(`SELECT KUNNR, NAME1 FROM KNA1 WHERE KUNNR IN ( ${chunk} )`)) names.set(r.KUNNR, r.NAME1);
+  }
+  const riskText = new Map((await sel('SELECT RISK_CLASS, RISK_CLASS_TXT FROM UKM_RISK_CL0T WHERE LANGU = @sy-langu', 100)).map((r: any) => [r.RISK_CLASS, r.RISK_CLASS_TXT]));
+  const dash = '\u2014';
+  const day = (s: string) => /^\d{8}$/.test(s) && s !== '00000000' ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : dash;
+  const money = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const daysLate = (d: string) => today && /^\d{8}$/.test(d) ? Math.round((Date.parse(day(today)) - Date.parse(day(d))) / 86400000) : null;
+  const label = (k: string) => k === undefined ? 'No credit profile in SAP Credit Management' : k ? `${k} ${riskText.get(k) || ''}`.trim() : 'No risk class assigned';
+  const classOf = (c: string) => (risk.has(c) ? risk.get(c)! : undefined) as string | undefined;
+  const rows = groups.map((g: any) => ({
+    customer: g.CUSTOMER.replace(/^0+(?=\d)/, ''), name: names.get(g.CUSTOMER) || dash, riskCategory: label(classOf(g.CUSTOMER) as string), companyCode: g.COMPANYCODE,
+    overdue: money(num(g.BAL)), currency: g.COMPANYCODECURRENCY, items: g.N, oldestDue: day(g.EARLIEST), daysOverdue: daysLate(g.EARLIEST) ?? dash, _amt: num(g.BAL), _cls: classOf(g.CUSTOMER)
+  })).sort((a: any, b: any) => b._amt - a._amt);
+  const order = (c: string | undefined) => c === undefined ? 'zz' : c === '' ? 'zy' : c;
+  const byRisk = new Map<string, { cls: string | undefined; customers: number; items: number; amounts: Map<string, number>; top: string }>();
+  for (const r of rows) {
+    const key = `${order(r._cls)}|${r.riskCategory}`;
+    const e = byRisk.get(key) || { cls: r._cls, customers: 0, items: 0, amounts: new Map<string, number>(), top: '' };
+    e.customers++; e.items += num(r.items); e.amounts.set(r.currency, (e.amounts.get(r.currency) || 0) + r._amt);
+    if (!e.top) e.top = `${r.customer} ${r.name !== dash ? r.name : ''}`.trim();
+    byRisk.set(key, e);
+  }
+  const fmtAmts = (m: Map<string, number>) => [...m].map(([c, v]) => `${money(v)} ${c}`).join(', ');
+  const summary = [...byRisk.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, e]) => ({ riskCategory: k.split('|')[1], customers: e.customers, items: e.items, overdue: fmtAmts(e.amounts), largestCustomer: e.top }));
+  const total = fmtAmts(rows.reduce((m: Map<string, number>, r: any) => m.set(r.currency, (m.get(r.currency) || 0) + r._amt), new Map<string, number>()));
+  const text = rows.length
+    ? `Overdue customer receivables for ${scope} (open items with net due date before ${day(today)}): ${total} across ${rows.length} customer(s). By customer risk category: ${summary.map(s => `${s.riskCategory} \u2014 ${s.overdue} (${s.customers} customer(s), ${s.items} item(s))`).join('; ')}.`
+    : `No overdue customer receivables for ${scope}: no open customer item has a net due date before ${day(today)}.`;
+  const summaryReport = buildMmReportResult('arLiveData', text,
+    `Overdue Receivables by Customer Risk Category \u2014 ${cc ? `Company Code ${cc}` : 'All Company Codes'}`,
+    [{ label: 'Overdue amount', value: total || '0' }, { label: 'Customers', value: String(rows.length) }, { label: 'Risk categories', value: String(summary.length) }],
+    [{ key: 'riskCategory', label: 'Risk Category' }, { key: 'customers', label: 'Customers' }, { key: 'items', label: 'Overdue Items' }, { key: 'overdue', label: 'Overdue Amount' }, { key: 'largestCustomer', label: 'Largest Overdue Customer' }],
+    summary,
+    'Read live from S/4HANA (read-only): open customer items in I_OperationalAcctgDocItem with net due date before the SAP system date; risk category = risk class of the customer\'s business partner in SAP Credit Management (UKMBP_CMS, texts UKM_RISK_CL0T).'
+  );
+  const detail = buildMmReportResult('arLiveData', text,
+    `Overdue Receivables by Customer \u2014 ${cc ? `Company Code ${cc}` : 'All Company Codes'}`,
+    [{ label: 'Customers', value: String(rows.length) }],
+    [{ key: 'customer', label: 'Customer' }, { key: 'name', label: 'Name' }, { key: 'riskCategory', label: 'Risk Category' }, { key: 'companyCode', label: 'Company Code' }, { key: 'overdue', label: 'Overdue Amount' }, { key: 'currency', label: 'Currency' }, { key: 'items', label: 'Overdue Items' }, { key: 'oldestDue', label: 'Oldest Net Due' }, { key: 'daysOverdue', label: 'Days Overdue (oldest)' }],
+    rows.map(({ _amt, _cls, ...r }: any) => r),
+    'Amounts are net of credit items per customer, in company-code currency.'
+  );
+  if (rows.length > 25) Object.assign(detail.toolResults[0].data, { pageSize: 25, downloadable: true });
+  return { text, toolResults: rows.length ? [...summaryReport.toolResults, ...detail.toolResults] : summaryReport.toolResults };
+}
+
 // Sales orders created in a period, read live from API_SALES_ORDER_SRV/A_SalesOrder by CreationDate (no billing data).
 async function buildSalesOrdersCreatedReport(rawRange: { from: string; to: string; label: string }): Promise<{ text: string; toolResults: ToolResult[] }> {
   const range = { ...rawRange, label: rawRange.label.replace(/\((\d{4}-\d{2}-\d{2}) to \1\)/, '($1)') };
@@ -17261,6 +17326,15 @@ async function processSapQueryCore(
         emitClosingPipelineStages();
         return { text: `Could not build a live proposal for "${catalogEntry.title}": ${err?.message || String(err)}`, toolResults: [] };
       }
+    }
+
+    // Overdue AR broken down by the customer's SAP Credit Management risk class, e.g. "overdue customer receivables for company code 1710 by risk category".
+    if (backendTarget !== 'ECC' && !images?.length && (/\bA\/?R\b/.test(query) || /accounts?\s+receivables?|\breceivables?\b/i.test(query)) && /\b(overdue|past\s+due)\b/i.test(query) && /\brisk\s*(categor\w*|class\w*)\b/i.test(query) && !/\b(vendor|supplier|payables?|A\/?P)\b/i.test(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an overdue receivables by customer risk category request for query "${truncatedQueryPreview}".`);
+      onAgentUpdate?.('Agent Router', 'Reading live overdue customer items (I_OperationalAcctgDocItem) and customer risk classes (SAP Credit Management, read-only)...');
+      const riskReport = await buildOverdueArByRiskReport(query);
+      emitClosingPipelineStages();
+      return riskReport;
     }
 
     // Open AR balances by customer (real open customer items), e.g. "top largest open AR balances for company code 1010".
