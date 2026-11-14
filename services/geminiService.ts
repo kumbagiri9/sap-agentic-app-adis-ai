@@ -7357,6 +7357,39 @@ async function buildPurchaseOrderReport(query: string): Promise<{ text: string; 
     );
   }
 
+  // "Which supplier has the most open purchase orders?" — live count of open POs per supplier (EKKO/EKPO, read-only).
+  if (!poMatch && /\b(suppliers?|vendors?)\b/i.test(query) && /\b(purchase[\s-]*orders?|POs?)\b/i.test(query) && /\b(most|top|largest|biggest|highest|fewest|by\s+(supplier|vendor)|per\s+(supplier|vendor)|each\s+(supplier|vendor))\b/i.test(query) && !/\bspend|value|amount\b/i.test(query)) {
+    const agingDays = Number(query.match(/(\d{1,3})\s*days?/i)?.[1] || 0);
+    const cutoff = agingDays ? new Date(Date.now() - agingDays * 86400000).toISOString().slice(0, 10).replace(/-/g, '') : '';
+    const res: any = await executeReadOnlySelect(`SELECT K~LIFNR, COUNT( DISTINCT K~EBELN ) AS POS FROM EKKO AS K INNER JOIN EKPO AS P ON P~EBELN = K~EBELN WHERE K~BSTYP = 'F' AND P~ELIKZ = '' AND P~LOEKZ = ''${cutoff ? ` AND K~BEDAT < '${cutoff}'` : ''} GROUP BY K~LIFNR`, 5000);
+    if (!res || 'error' in res) {
+      return { text: `Open purchase orders per supplier could not be read live from S/4HANA (EKKO/EKPO): ${String(res?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+    }
+    const counts = (res.rows || []).map((r: any) => ({ supplier: String(r.LIFNR || r.lifnr || '').trim(), pos: Number(String(r.POS ?? r.pos ?? 0).trim()) || 0 })).filter((r: any) => r.supplier).sort((a: any, b: any) => b.pos - a.pos);
+    const names = new Map<string, string>();
+    for (const chunk of chunkArray(counts.slice(0, 50).map((c: any) => c.supplier), 50)) {
+      const nr: any = await executeReadOnlySelect(`SELECT LIFNR, NAME1 FROM LFA1 WHERE LIFNR IN ( ${chunk.map((s: string) => `'${s.replace(/'/g, "''")}'`).join(', ')} )`, 100);
+      if (nr && !('error' in nr)) for (const r of nr.rows || []) names.set(String(r.LIFNR || '').trim(), String(r.NAME1 || '').trim());
+    }
+    const fewest = /\bfewest\b/i.test(query);
+    const ordered = fewest ? [...counts].reverse() : counts;
+    const rows = ordered.map((c: any) => ({ supplier: c.supplier.replace(/^0+(?=\d)/, ''), name: names.get(c.supplier) || '\u2014', openPurchaseOrders: c.pos }));
+    const totalPos = counts.reduce((s: number, c: any) => s + c.pos, 0);
+    const scope = agingDays ? ` older than ${agingDays} days` : '';
+    const text = rows.length
+      ? `${rows[0].supplier}${rows[0].name !== '\u2014' ? ` ${rows[0].name}` : ''} has the ${fewest ? 'fewest' : 'most'} open purchase orders${scope}: ${rows[0].openPurchaseOrders}. Next: ${rows.slice(1, 5).map((r: any) => `${r.supplier}${r.name !== '\u2014' ? ` ${r.name}` : ''} (${r.openPurchaseOrders})`).join(', ') || 'none'}. ${totalPos} open purchase order(s) across ${rows.length} supplier(s) in total.`
+      : `There are no open purchase orders${scope} (no standard PO with an item that is not yet completely delivered).`;
+    const report = buildMmReportResult('queryLiveS8HOData', text,
+      `Open Purchase Orders by Supplier${scope ? ` (${scope.trim()})` : ''}`,
+      [{ label: 'Suppliers', value: String(rows.length) }, { label: 'Open POs', value: String(totalPos) }],
+      [{ key: 'supplier', label: 'Supplier' }, { key: 'name', label: 'Name' }, { key: 'openPurchaseOrders', label: 'Open Purchase Orders' }],
+      rows,
+      `Read live from S/4HANA (read-only): standard purchase orders (EKKO-BSTYP F) with at least one item not completely delivered and not deleted (EKPO-ELIKZ/LOEKZ blank)${agingDays ? `, PO date before ${cutoff.slice(0, 4)}-${cutoff.slice(4, 6)}-${cutoff.slice(6)}` : ''}; supplier names from LFA1.`
+    );
+    if (rows.length > 25) Object.assign(report.toolResults[0].data, { pageSize: 25, downloadable: true });
+    return report;
+  }
+
   const wantsAging = q.includes('overdue') || q.includes('delivery delay');
   const filter = poMatch
     ? `$filter=PurchaseOrder eq '${poMatch[1].trim()}'&$select=PurchaseOrder,CompanyCode,Supplier,PurchaseOrderDate,DocumentCurrency,PurchasingOrganization,ReleaseIsNotCompleted,PurchasingCompletenessStatus&$top=5`
@@ -7379,8 +7412,16 @@ async function buildPurchaseOrderReport(query: string): Promise<{ text: string; 
     completenessStatus: p.PurchasingCompletenessStatus || '—'
   }));
 
+  let poSupplierText = '';
+  if (poMatch && res[0]?.Supplier) {
+    const lifnr = /^\d+$/.test(String(res[0].Supplier)) ? String(res[0].Supplier).padStart(10, '0') : String(res[0].Supplier);
+    const sup: any = await executeReadOnlySelect(`SELECT LIFNR, NAME1 FROM LFA1 WHERE LIFNR = '${lifnr.replace(/'/g, "''")}'`, 1);
+    const supName = sup && !('error' in sup) ? String(sup.rows?.[0]?.NAME1 || '').trim() : '';
+    poSupplierText = ` Supplier: ${res[0].Supplier}${supName ? ` ${supName}` : ''} (company code ${res[0].CompanyCode || '\u2014'}, PO date ${odataDateToIso(res[0].PurchaseOrderDate) || '\u2014'}).`;
+  }
+
   return buildMmReportResult('queryLiveS8HOData',
-    `Live S/4HANA API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder sampled ${res.length} purchase order(s)${poMatch ? ` for PO ${poMatch[1].trim()}` : ''}; ${notReleased.length} not yet released, ${aging.length} open >30 days.`,
+    `Live S/4HANA API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder sampled ${res.length} purchase order(s)${poMatch ? ` for PO ${poMatch[1].trim()}` : ''}; ${notReleased.length} not yet released, ${aging.length} open >30 days.${poSupplierText}`,
     'Live Purchase Orders (API_PURCHASEORDER_PROCESS_SRV)',
     [
       { label: 'POs Sampled', value: String(res.length) },
@@ -12968,6 +13009,67 @@ function arCompanyCodeFromQuery(query: string): string {
   return (v || '').toUpperCase();
 }
 
+// Customer number named in a question ("customer USCU_S13", "customer 1000712"); must contain a digit.
+function arCustomerFromQuery(query: string): string {
+  return query.match(/\b(?:customer(?!s)|debtor(?!s)|sold[\s-]*to(?:\s+party)?)\s*(?:number|no\.?|#|id|account)?\s*[:#]?\s*([A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]*)\b/i)?.[1] || '';
+}
+
+// Open (or overdue) customer line items for one customer, read live from I_OperationalAcctgDocItem.
+async function buildCustomerOpenItemsReport(query: string, customerRaw: string): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const cc = arCompanyCodeFromQuery(query);
+  const overdueOnly = /\b(overdue|past[\s-]+due|late|not\s+paid\s+on\s+time)\b/i.test(query);
+  const kunnr = /^\d+$/.test(customerRaw) ? customerRaw.padStart(10, '0') : customerRaw.toUpperCase();
+  const esc = (v: string) => v.replace(/'/g, "''");
+  const up = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toUpperCase(), String(v ?? '').trim()]));
+  const num = (v: unknown) => { const s = String(v ?? '').trim(); const n = Number(s.endsWith('-') ? `-${s.slice(0, -1)}` : s); return Number.isFinite(n) ? n : 0; };
+  const dash = '\u2014';
+  const day = (s: string) => /^\d{8}$/.test(s) && s !== '00000000' ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : dash;
+  const money = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const scope = cc ? ` in company code ${cc}` : '';
+  const what = overdueOnly ? 'overdue open items' : 'open items';
+  const custRes: any = await executeReadOnlySelect(`SELECT KUNNR, NAME1 FROM KNA1 WHERE KUNNR = '${esc(kunnr)}'`, 1);
+  if (!custRes || 'error' in custRes) {
+    return { text: `The ${what} for customer ${customerRaw} could not be read live from S/4HANA (KNA1): ${String(custRes?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+  }
+  const cust = (custRes.rows || []).map(up)[0];
+  if (!cust) {
+    return { text: `Customer ${customerRaw} does not exist in S/4HANA (no customer master record in KNA1), so there are no ${what} to list.`, toolResults: [] };
+  }
+  const custLabel = `${customerRaw}${cust.NAME1 ? ` ${cust.NAME1}` : ''}`;
+  const res: any = await executeReadOnlySelect(`SELECT COMPANYCODE, ACCOUNTINGDOCUMENT, FISCALYEAR, ACCOUNTINGDOCUMENTITEM, ACCOUNTINGDOCUMENTTYPE, BILLINGDOCUMENT, POSTINGDATE, NETDUEDATE, AMOUNTINCOMPANYCODECURRENCY, COMPANYCODECURRENCY, DUNNINGLEVEL, PAYMENTTERMS FROM I_OPERATIONALACCTGDOCITEM WHERE CUSTOMER = '${esc(kunnr)}' AND ${cc ? `COMPANYCODE = '${esc(cc)}' AND ` : ''}FINANCIALACCOUNTTYPE = 'D' AND CLEARINGACCOUNTINGDOCUMENT = ''${overdueOnly ? ' AND NETDUEDATE < @sy-datum' : ''}`, 5000);
+  if (!res || 'error' in res) {
+    return { text: `The ${what} for customer ${custLabel}${scope} could not be read live from S/4HANA (I_OperationalAcctgDocItem): ${String(res?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+  }
+  const todayRes: any = await executeReadOnlySelect('SELECT DISTINCT @sy-datum AS D FROM T000', 1);
+  const today = todayRes && !('error' in todayRes) ? String(up((todayRes.rows || [])[0] || {}).D || '') : '';
+  const daysLate = (d: string) => today && /^\d{8}$/.test(d) && d < today ? Math.round((Date.parse(day(today)) - Date.parse(day(d))) / 86400000) : 0;
+  const items = (res.rows || []).map(up).sort((a: any, b: any) => a.NETDUEDATE.localeCompare(b.NETDUEDATE));
+  const rows = items.map((r: any) => ({
+    companyCode: r.COMPANYCODE, document: r.ACCOUNTINGDOCUMENT, fiscalYear: r.FISCALYEAR, item: r.ACCOUNTINGDOCUMENTITEM, docType: r.ACCOUNTINGDOCUMENTTYPE,
+    billingDocument: r.BILLINGDOCUMENT ? r.BILLINGDOCUMENT.replace(/^0+(?=\d)/, '') : dash, postingDate: day(r.POSTINGDATE), netDueDate: day(r.NETDUEDATE),
+    daysOverdue: daysLate(r.NETDUEDATE) || (overdueOnly ? 0 : 'not yet due'), amount: money(num(r.AMOUNTINCOMPANYCODECURRENCY)), currency: r.COMPANYCODECURRENCY,
+    dunningLevel: r.DUNNINGLEVEL || '0', paymentTerms: r.PAYMENTTERMS || dash, _amt: num(r.AMOUNTINCOMPANYCODECURRENCY)
+  }));
+  const totals = rows.reduce((m: Map<string, number>, r: any) => m.set(r.currency, (m.get(r.currency) || 0) + r._amt), new Map<string, number>());
+  const total = [...totals].map(([c, v]) => `${money(v)} ${c}`).join(', ');
+  const realTotal = Number(res.totalRows || rows.length);
+  const truncated = realTotal > rows.length ? ` (showing the first ${rows.length} of ${realTotal})` : '';
+  const largest = [...rows].sort((a: any, b: any) => b._amt - a._amt)[0];
+  const sample = rows.slice(0, 5).map((r: any) => `${r.document}/${r.fiscalYear}${r.billingDocument !== dash ? ` (billing ${r.billingDocument})` : ''} ${r.amount} ${r.currency}, due ${r.netDueDate}`).join('; ');
+  const text = rows.length
+    ? `${overdueOnly ? 'Overdue open items' : 'Open items'} for customer ${custLabel}${scope}${overdueOnly ? ` (net due date before ${day(today)})` : ''}: ${realTotal} item(s)${truncated}, ${total}. Oldest first: ${sample}${rows.length > 5 ? '; \u2026 all items are in the table' : ''}. Largest item: ${largest.document}/${largest.fiscalYear}, ${largest.amount} ${largest.currency}.`
+    : `Customer ${custLabel} has no ${what}${scope}${overdueOnly ? ` (no open item has a net due date before ${day(today)})` : ''}.`;
+  const report = buildMmReportResult('arLiveData', text,
+    `${overdueOnly ? 'Overdue' : 'Open'} Items \u2014 Customer ${custLabel}${cc ? ` \u2014 Company Code ${cc}` : ''}`,
+    [{ label: 'Items', value: String(realTotal) }, { label: overdueOnly ? 'Overdue amount' : 'Open amount', value: total || '0' }, { label: 'Oldest net due', value: rows[0]?.netDueDate || dash }],
+    [{ key: 'companyCode', label: 'Company Code' }, { key: 'document', label: 'Journal Entry' }, { key: 'fiscalYear', label: 'Year' }, { key: 'item', label: 'Item' }, { key: 'docType', label: 'Doc Type' }, { key: 'billingDocument', label: 'Billing Document' }, { key: 'postingDate', label: 'Posting Date' }, { key: 'netDueDate', label: 'Net Due Date' }, { key: 'daysOverdue', label: 'Days Overdue' }, { key: 'amount', label: 'Amount' }, { key: 'currency', label: 'Currency' }, { key: 'dunningLevel', label: 'Dunning Level' }, { key: 'paymentTerms', label: 'Payment Terms' }],
+    rows.map(({ _amt, ...r }: any) => r),
+    `Read live from S/4HANA (read-only): uncleared customer items in I_OperationalAcctgDocItem for customer ${customerRaw}${cc ? `, company code ${cc}` : ''}${overdueOnly ? ', net due date before the SAP system date' : ''}. Amounts in company-code currency; credit items are negative.`
+  );
+  if (rows.length > 25) Object.assign(report.toolResults[0].data, { pageSize: 25, downloadable: true });
+  return report;
+}
+
 // Sales orders created in a period, read live from API_SALES_ORDER_SRV/A_SalesOrder by CreationDate (no billing data).
 async function buildSalesOrdersCreatedReport(rawRange: { from: string; to: string; label: string }): Promise<{ text: string; toolResults: ToolResult[] }> {
   const range = { ...rawRange, label: rawRange.label.replace(/\((\d{4}-\d{2}-\d{2}) to \1\)/, '($1)') };
@@ -15136,6 +15238,41 @@ function needsEccLiveRecovery(query: string, result: { text: string; toolResults
   return idocOnly && !/\b(idocs?|edi|ale|message types?|edidc|edids|status (5\d|6\d|[0-4]\d))\b/i.test(query);
 }
 
+// A message that only makes sense with the earlier turns: pronouns, "what about ...", one-word asks, or an ID picked from the last answer.
+function looksLikeFollowUp(query: string, history: Message[]): boolean {
+  const q = query.trim();
+  if (!q || q.startsWith('[')) return false;
+  if (/\b(it|its|them|they|their|those|these|same|above|previous|earlier|former|latter|ones)\b/i.test(q) || /\b(which|any|all|none|each|some)\s+of\b/i.test(q)) return true;
+  if (/\b(this|that)\s+(one|ones|order|invoice|document|customer|vendor|supplier|material|po|item|items|delivery|record|company|plant|list|report|result|results|data|lot|batch|account|user|job|idoc)\b/i.test(q)) return true;
+  if (/^(and|also|what about|how about|same for|now|then|only|just|but|instead)\b/i.test(q)) return true;
+  if (q.split(/\s+/).length <= 2) return true;
+  const lastAnswer = String([...history].reverse().find((m: any) => m?.role !== 'user')?.content || '');
+  const ids = q.match(/\b[A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]*\b/g) || [];
+  return ids.some(id => id.length >= 4 && !/^(19|20)\d{2}$/.test(id) && lastAnswer.includes(id));
+}
+
+// Rewrites a follow-up into a standalone question from the last turns, so every deterministic router sees the full context.
+async function resolveFollowUpQuery(query: string, history: Message[]): Promise<string> {
+  const turns = (history || []).filter((m: any) => String(m?.content || '').trim()).slice(-4);
+  if (!turns.some((m: any) => m?.role === 'user') || !looksLikeFollowUp(query, turns)) return query;
+  const convo = turns.map((m: any) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content).replace(/\s+/g, ' ').slice(0, m.role === 'user' ? 400 : 1200)}`).join('\n');
+  try {
+    const resp = await generateContentWithFallback({
+      model: 'gemini-3.1-flash-lite',
+      contents: [{ role: 'user', parts: [{ text: `Conversation so far:\n${convo}\n\nNew user message: ${query}\n\nStandalone question:` }] }],
+      config: {
+        systemInstruction: 'You rewrite the newest message of an SAP S/4HANA assistant chat into ONE standalone question. Use the earlier turns only to resolve references (it, that, those, them, which ones, same, "what about X", an item picked from the last answer) and to carry over scope the new message does not restate. Take that scope from the user\'s earlier questions: the business topic (for example overdue customer receivables, open purchase orders, a supplier invoice), company code, plant, customer, supplier, material, document number, period and status filter. Use the assistant answers only to resolve a document number, ID or name the user refers to (when the user picks an entry by name, use its ID as shown there); do not copy statistics or extra filters from the answers. Keep the user\'s own wording and intent, never answer, never add values that are not in the conversation. If the new message is already standalone or unrelated to the earlier turns, return it unchanged. Output only the question text.',
+        maxOutputTokens: 200,
+        temperature: 0
+      }
+    });
+    const out = String(resp.text || '').trim().replace(/^["'`]+|["'`]+$/g, '').replace(/^standalone question:\s*/i, '').trim();
+    return out && out.length <= 500 && !out.includes('\n') ? out : query;
+  } catch {
+    return query;
+  }
+}
+
 export async function processSapQuery(
   query: string,
   userRole: UserRole,
@@ -15144,6 +15281,13 @@ export async function processSapQuery(
   images?: { name: string; type: string; data: string }[],
   backendTarget: SapBackendTarget = 'BOTH'
 ): Promise<{ text: string; toolResults: ToolResult[] }> {
+  if (backendTarget !== 'ECC' && !(images && images.length > 0) && Array.isArray(history) && history.length) {
+    const resolved = await resolveFollowUpQuery(query, history);
+    if (resolved !== query) {
+      onAgentUpdate?.('Follow-up Resolution', `Read the follow-up "${query}" with the earlier conversation as: "${resolved}".`);
+      query = resolved;
+    }
+  }
   // Sidebar "S/4 Migration Suite": read-only ECC discovery + S/4HANA target check -> Word assessment (any backend mode).
   if (!(images && images.length > 0)) {
     // IDoc reverse engineering for S/4HANA (field-level, fit-to-standard, Word report) — read-only ECC discovery.
@@ -17350,6 +17494,15 @@ async function processSapQueryCore(
     const arOverdue = /\b(overdue|past[\s-]+due|late\s+payments?|not\s+paid\s+on\s+time)\b/i.test(query);
     const arCc = isArTopic ? arCompanyCodeFromQuery(query) : '';
     const arByCustomer = /\b(by|per|each|which|top|largest|biggest)\s+customers?\b|\bbroken\s+down\b|\bbreak\s*down\b|\bbreakdown\b/i.test(query);
+    // One named customer: list its open/overdue items, e.g. "List the overdue items for customer USCU_S13".
+    const arCustomer = backendTarget !== 'ECC' && !images?.length ? arCustomerFromQuery(query) : '';
+    if (arCustomer && (isArTopic || (/\b(overdue|past[\s-]+due|open\s+items?|unpaid|outstanding|owes?|owed)\b/i.test(query) && !/\b(sales\s+orders?|deliver\w*|quotations?|purchase|vendor|supplier|payables?|A\/?P)\b/i.test(query)))) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an open/overdue receivables request for customer ${arCustomer} (query "${truncatedQueryPreview}").`);
+      onAgentUpdate?.('Agent Router', 'Reading live customer open items (KNA1, I_OperationalAcctgDocItem, read-only)...');
+      const itemsReport = await buildCustomerOpenItemsReport(query, arCustomer);
+      emitClosingPipelineStages();
+      return itemsReport;
+    }
     if (isArTopic && arOverdue && /\brisk\s*(categor\w*|class\w*)\b/i.test(query)) {
       onAgentUpdate?.('Intent + Entity Resolution', `Matched an overdue receivables by customer risk category request for query "${truncatedQueryPreview}".`);
       onAgentUpdate?.('Agent Router', 'Reading live overdue customer items (I_OperationalAcctgDocItem) and customer risk classes (SAP Credit Management, read-only)...');
