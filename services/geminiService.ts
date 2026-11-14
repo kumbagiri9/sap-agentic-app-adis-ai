@@ -12834,7 +12834,7 @@ async function buildHrCompanyCodeReport(query: string): Promise<{ text: string; 
 // Open AR balances per customer from real open customer line items (released CDS I_OperationalAcctgDocItem:
 // account type D, not cleared), with the overdue part measured against the S/4HANA system date.
 async function buildOpenArBalancesReport(query: string): Promise<{ text: string; toolResults: ToolResult[] }> {
-  const cc = (query.match(/\bcompany\s*code\b\s*[:#]?\s*([A-Za-z0-9]{4})\b/i)?.[1] || '').toUpperCase();
+  const cc = (query.match(/\bcompany\s*code\b\s*[:#]?\s*([A-Za-z0-9]{4})\b/i)?.[1] || arCompanyCodeFromQuery(query)).toUpperCase();
   const topN = Number(query.match(/\btop\s*(\d{1,3})\b/i)?.[1] || 0);
   const esc = (v: string) => v.replace(/'/g, "''");
   const base = `FROM I_OPERATIONALACCTGDOCITEM WHERE ${cc ? `COMPANYCODE = '${esc(cc)}' AND ` : ''}FINANCIALACCOUNTTYPE = 'D' AND CLEARINGACCOUNTINGDOCUMENT = ''`;
@@ -12888,9 +12888,9 @@ async function buildOpenArBalancesReport(query: string): Promise<{ text: string;
   return report;
 }
 
-// Overdue open customer items (net due date before the SAP system date) grouped by the customer's SAP Credit Management risk class.
-async function buildOverdueArByRiskReport(query: string): Promise<{ text: string; toolResults: ToolResult[] }> {
-  const cc = (query.match(/\bcompany\s*code\s*[:#]?\s*((?=[A-Za-z]*\d)[A-Za-z0-9]{4})\b/i)?.[1] || '').toUpperCase();
+// Overdue open customer items (net due date before the SAP system date) per customer, grouped by the customer's SAP Credit Management risk class.
+async function buildOverdueArByRiskReport(query: string, mode: 'risk' | 'customer' = 'risk'): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const cc = arCompanyCodeFromQuery(query);
   const esc = (v: string) => v.replace(/'/g, "''");
   const up = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.toUpperCase(), String(v ?? '').trim()]));
   const num = (v: unknown) => { const s = String(v ?? '').trim(); const n = Number(s.endsWith('-') ? `-${s.slice(0, -1)}` : s); return Number.isFinite(n) ? n : 0; };
@@ -12950,7 +12950,22 @@ async function buildOverdueArByRiskReport(query: string): Promise<{ text: string
     'Amounts are net of credit items per customer, in company-code currency.'
   );
   if (rows.length > 25) Object.assign(detail.toolResults[0].data, { pageSize: 25, downloadable: true });
+  if (mode === 'customer') {
+    const top = rows.slice(0, 10).map((r: any, i: number) => `${i + 1}. ${r.customer}${r.name !== dash ? ` ${r.name}` : ''} \u2014 ${r.overdue} ${r.currency} (${r.items} item(s), oldest due ${r.oldestDue})`).join('; ');
+    const ctext = rows.length
+      ? `Overdue customer receivables for ${scope} (open items with net due date before ${day(today)}): ${total} across ${rows.length} customer(s). By customer, largest first: ${top}${rows.length > 10 ? `; \u2026 ${rows.length - 10} more in the table` : ''}.`
+      : text;
+    return { text: ctext, toolResults: rows.length ? [...detail.toolResults, ...summaryReport.toolResults] : summaryReport.toolResults };
+  }
   return { text, toolResults: rows.length ? [...summaryReport.toolResults, ...detail.toolResults] : summaryReport.toolResults };
+}
+
+// Company code named in an AR question: "company code 1010", or a 4-character code after for/in/of (not a year).
+function arCompanyCodeFromQuery(query: string): string {
+  const explicit = query.match(/\b(?:company\s*code|co\.?\s*code|bukrs|cc)\s*[:#]?\s*((?=[A-Za-z]*\d)[A-Za-z0-9]{4})\b/i)?.[1];
+  const loose = query.match(/\b(?:for|in|of|at)\s+((?=[A-Za-z]*\d)[A-Za-z0-9]{4})\b/i)?.[1];
+  const v = explicit || (loose && !/^(19|20)\d{2}$/.test(loose) ? loose : '');
+  return (v || '').toUpperCase();
 }
 
 // Sales orders created in a period, read live from API_SALES_ORDER_SRV/A_SalesOrder by CreationDate (no billing data).
@@ -17328,17 +17343,30 @@ async function processSapQueryCore(
       }
     }
 
-    // Overdue AR broken down by the customer's SAP Credit Management risk class, e.g. "overdue customer receivables for company code 1710 by risk category".
-    if (backendTarget !== 'ECC' && !images?.length && (/\bA\/?R\b/.test(query) || /accounts?\s+receivables?|\breceivables?\b/i.test(query)) && /\b(overdue|past\s+due)\b/i.test(query) && /\brisk\s*(categor\w*|class\w*)\b/i.test(query) && !/\b(vendor|supplier|payables?|A\/?P)\b/i.test(query)) {
+    // Customer receivables (AR) intent, however phrased: overdue by risk category, overdue by customer, or open balances.
+    const isArTopic = backendTarget !== 'ECC' && !images?.length
+      && (/\bA\/?R\b/.test(query) || /accounts?\s+receivables?|\breceivables?\b|\bowes?\s+(us|the\s+company)\b|\bdebtors?\b/i.test(query))
+      && !/\b(vendor|supplier|payables?|A\/?P)\b/i.test(query);
+    const arOverdue = /\b(overdue|past[\s-]+due|late\s+payments?|not\s+paid\s+on\s+time)\b/i.test(query);
+    const arCc = isArTopic ? arCompanyCodeFromQuery(query) : '';
+    const arByCustomer = /\b(by|per|each|which|top|largest|biggest)\s+customers?\b|\bbroken\s+down\b|\bbreak\s*down\b|\bbreakdown\b/i.test(query);
+    if (isArTopic && arOverdue && /\brisk\s*(categor\w*|class\w*)\b/i.test(query)) {
       onAgentUpdate?.('Intent + Entity Resolution', `Matched an overdue receivables by customer risk category request for query "${truncatedQueryPreview}".`);
       onAgentUpdate?.('Agent Router', 'Reading live overdue customer items (I_OperationalAcctgDocItem) and customer risk classes (SAP Credit Management, read-only)...');
       const riskReport = await buildOverdueArByRiskReport(query);
       emitClosingPipelineStages();
       return riskReport;
     }
+    if (isArTopic && arOverdue && (arCc || arByCustomer)) {
+      onAgentUpdate?.('Intent + Entity Resolution', `Matched an overdue receivables by customer request${arCc ? ` for company code ${arCc}` : ''} (query "${truncatedQueryPreview}").`);
+      onAgentUpdate?.('Agent Router', 'Reading live overdue customer items (I_OperationalAcctgDocItem, read-only)...');
+      const custReport = await buildOverdueArByRiskReport(query, 'customer');
+      emitClosingPipelineStages();
+      return custReport;
+    }
 
     // Open AR balances by customer (real open customer items), e.g. "top largest open AR balances for company code 1010".
-    if (backendTarget !== 'ECC' && !images?.length && (/\bA\/?R\b/.test(query) || /accounts?\s+receivables?|\breceivables?\b/i.test(query)) && /\b(balances?|open\s+items?|outstanding)\b/i.test(query) && !/\b(vendor|supplier|payables?|A\/?P)\b/i.test(query)) {
+    if (isArTopic && (/\b(balances?|open\s+items?|outstanding)\b/i.test(query) || (!arOverdue && !!arCc))) {
       onAgentUpdate?.('Intent + Entity Resolution', `Matched an open accounts-receivable balances request for query "${truncatedQueryPreview}".`);
       onAgentUpdate?.('Agent Router', 'Reading live open customer items (I_OperationalAcctgDocItem, read-only)...');
       const arReport = await buildOpenArBalancesReport(query);
