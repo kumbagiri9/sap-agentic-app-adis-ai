@@ -68,6 +68,15 @@ export function isAnalyzeAndFixRequest(query: string): boolean {
   return ANALYZE_FIX.test(query) || FIX_ERROR.test(query);
 }
 
+// "Why didn't sales order X complete / how to fix it" gets the same live SD order analysis as Analyze & Fix.
+export function isSalesOrderCompletionQuestion(query: string): boolean {
+  return /\bsales\s*orders?\b/i.test(query)
+    && /\b(complet\w*|finish\w*|clos\w*|stuck|pending|still\s+open|not\s+(processed|delivered|invoiced|billed))\b/i.test(query)
+    && /\b(why|reason|root\s*cause|how\s+to\s+fix|fix|resolve)\b/i.test(query)
+    && !/\b(remove|release|create|change|cancel|reject|delete|ship(ped|ping)?)\b/i.test(query)
+    && detectErrorTarget(query)?.kind === 'SALES_ORDER';
+}
+
 const q = (v: string) => `'${String(v).replace(/'/g, "''")}'`;
 const inList = (vals: string[]) => vals.map(q).join(', ');
 const unpad = (s: string) => String(s || '').replace(/^0+(?=\d)/, '');
@@ -155,7 +164,7 @@ async function salesOrderAgent(ctx: Ctx, orderNo: string): Promise<AgentResult> 
   const v = /^\d+$/.test(orderNo) ? orderNo.padStart(10, '0') : orderNo.toUpperCase();
   const doc = unpad(v);
   ctx.upd(AGENT, `Reading sales order ${doc} (VBAK/VBAP/VBEP), incompletion log (VBUV) and change log...`);
-  const h = (await ctx.sel('VBAK (sales order header)', `SELECT VBELN, AUART, ERDAT, ERNAM, KUNNR, VKORG, VTWEG, SPART, LIFSK, FAKSK, CMGST, GBSTK, LFSTK, UVALL, NETWR, WAERK, VDATU FROM VBAK WHERE VBELN = ${q(v)}`, 1))?.[0];
+  const h = (await ctx.sel('VBAK (sales order header)', `SELECT VBELN, AUART, ERDAT, ERNAM, KUNNR, VKORG, VTWEG, SPART, LIFSK, FAKSK, CMGST, GBSTK, LFSTK, FKSAK, UVALL, NETWR, WAERK, VDATU FROM VBAK WHERE VBELN = ${q(v)}`, 1))?.[0];
   if (!h) return notFound(AGENT, 'SD', 'Sales order', doc, 'VBAK');
   const sched = (await ctx.sel('VBEP (schedule-line delivery blocks)', `SELECT POSNR, ETENR, LIFSP FROM VBEP WHERE VBELN = ${q(v)} AND LIFSP <> ''`)) || [];
   const items = (await ctx.sel('VBAP (items)', `SELECT POSNR, MATNR, FAKSP, ABGRU FROM VBAP WHERE VBELN = ${q(v)}`)) || [];
@@ -168,7 +177,18 @@ async function salesOrderAgent(ctx: Ctx, orderNo: string): Promise<AgentResult> 
   const cust = (await ctx.sel('KNA1 (customer)', `SELECT KUNNR, NAME1, AUFSD, LIFSD, FAKSD FROM KNA1 WHERE KUNNR = ${q(h.KUNNR)}`, 1))?.[0];
   const area = (await ctx.sel('KNVV (customer sales area)', `SELECT AUFSD, LIFSD, FAKSD FROM KNVV WHERE KUNNR = ${q(h.KUNNR)} AND VKORG = ${q(h.VKORG)} AND VTWEG = ${q(h.VTWEG)} AND SPART = ${q(h.SPART)}`, 1))?.[0];
   const tvak = (await ctx.sel('TVAK (order type defaults)', `SELECT LIFSK, FAKSK FROM TVAK WHERE AUART = ${q(h.AUART)}`, 1))?.[0] || {};
-  const dels = (await ctx.sel('LIPS/LIKP (deliveries for the order)', `SELECT DISTINCT K~VBELN, K~WBSTK FROM LIPS AS P INNER JOIN LIKP AS K ON K~VBELN = P~VBELN WHERE P~VGBEL = ${q(v)}`)) || [];
+  const dels = (await ctx.sel('LIPS/LIKP (deliveries for the order)', `SELECT DISTINCT K~VBELN, K~WBSTK, K~KOSTK, K~FKSTK FROM LIPS AS P INNER JOIN LIKP AS K ON K~VBELN = P~VBELN WHERE P~VGBEL = ${q(v)}`)) || [];
+  const lines = (await ctx.sel('VBEP (schedule lines: ordered vs confirmed)', `SELECT POSNR, ETENR, WMENG, BMENG, EDATU FROM VBEP WHERE VBELN = ${q(v)}`)) || [];
+  const itemQty = (await ctx.sel('VBAP (item quantities)', `SELECT POSNR, MATNR, WERKS, KWMENG, VRKME, ABGRU FROM VBAP WHERE VBELN = ${q(v)}`)) || [];
+  const bills = (await ctx.sel('VBRP (billing documents for the order)', `SELECT DISTINCT VBELN FROM VBRP WHERE AUBEL = ${q(v)}`)) || [];
+  const unconf = itemQty.filter(i => !i.ABGRU).map(i => {
+    const ls = lines.filter(l => l.POSNR === i.POSNR);
+    return { i, ordered: ls.reduce((a, l) => a + num(l.WMENG), 0), confirmed: ls.reduce((a, l) => a + num(l.BMENG), 0) };
+  }).filter(x => x.ordered > 0 && x.confirmed < x.ordered);
+  const umats = [...new Set(unconf.map(x => x.i.MATNR).filter(Boolean))];
+  const ustock = umats.length ? (await ctx.sel('MARD (stock of unconfirmed items)', `SELECT MATNR, WERKS, LABST FROM MARD WHERE MATNR IN ( ${inList(umats)} )`)) || [] : [];
+  const gb = await ctx.domainTexts('VBAK', 'GBSTK');
+  const stTxt = (c: string) => c ? `${c} ${gb.get(c) || ''}`.trim() : 'not relevant';
   const cm = await ctx.domainTexts('VBAK', 'CMGST');
   const labels = await ctx.fieldLabels(incompl.map(r => ({ table: r.TBNAM, field: r.FDNAM })));
   const custName = `${h.KUNNR}${cust?.NAME1 ? ` (${cust.NAME1})` : ''}`;
@@ -193,16 +213,47 @@ async function salesOrderAgent(ctx: Ctx, orderNo: string): Promise<AgentResult> 
   }
   const custBlocks = [cust?.AUFSD && `central order block ${cust.AUFSD}`, area?.AUFSD && `sales-area order block ${area.AUFSD}`].filter(Boolean) as string[];
   if (custBlocks.length) errors.push(`Customer ${custName} has ${custBlocks.join(' and ')}.`);
+  const openDel = dels.filter(d => d.WBSTK !== 'C');
+  const unbilled = dels.filter(d => d.WBSTK === 'C' && d.FKSTK && d.FKSTK !== 'C');
+  const stockOf = (m: string, w: string) => ustock.filter(s => s.MATNR === m && s.WERKS === w).reduce((a, s) => a + num(s.LABST), 0);
+  const overdue = !!ctx.today && /^\d{8}$/.test(h.VDATU) && h.VDATU !== '00000000' && h.VDATU < ctx.today;
+  let stage = h.GBSTK === 'C' ? 'Completely processed.' : '';
+  if (h.GBSTK !== 'C') {
+    if (!dels.length) {
+      stage = `Not delivered: no outbound delivery exists (overall status ${stTxt(h.GBSTK)}, delivery status ${stTxt(h.LFSTK)}).`;
+      for (const u of unconf) {
+        const have = stockOf(u.i.MATNR, u.i.WERKS);
+        errors.push(`Item ${unpad(u.i.POSNR)} (${u.i.MATNR}): ${qty(u.ordered, u.i.VRKME)} ordered but only ${qty(u.confirmed, u.i.VRKME)} confirmed by the availability check.`);
+        causes.push(`Item ${unpad(u.i.POSNR)} (${u.i.MATNR}, plant ${u.i.WERKS}): ${qty(u.ordered - u.confirmed, u.i.VRKME)} not confirmed \u2014 ${have > 0 ? `${qty(have, u.i.VRKME)} unrestricted stock exists in plant ${u.i.WERKS} now, so a new availability check can confirm it` : `there is no unrestricted stock in plant ${u.i.WERKS}`}; an unconfirmed quantity cannot be delivered.`);
+      }
+      if (!errors.length && overdue) {
+        errors.push(`Order is due (requested delivery ${fd(h.VDATU)}) but no delivery has been created.`);
+        causes.push('Nothing blocks the order and the quantity is confirmed; the outbound delivery was simply not created (not picked up by the delivery due list VL10A or not created manually).');
+      }
+    } else if (openDel.length) {
+      stage = `Delivered but not shipped: goods issue is not posted for delivery ${openDel.map(d => unpad(d.VBELN)).join(', ')}.`;
+      errors.push(`Goods issue not posted for delivery ${openDel.map(d => unpad(d.VBELN)).join(', ')}.`);
+      for (const d of openDel) causes.push(`Delivery ${unpad(d.VBELN)}: picking status ${stTxt(d.KOSTK)}, goods movement status ${stTxt(d.WBSTK)} \u2014 shipping is not finished.`);
+    } else if (unbilled.length || (h.FKSAK && h.FKSAK !== 'C')) {
+      stage = `Shipped but not invoiced: ${bills.length ? `billing document(s) ${bills.map(b => unpad(b.VBELN)).join(', ')} exist but billing is not complete` : 'no billing document exists'}.`;
+      errors.push(`Not invoiced: ${unbilled.length ? `delivery ${unbilled.map(d => unpad(d.VBELN)).join(', ')} has billing status ${stTxt(unbilled[0].FKSTK)}` : `order-related billing status ${stTxt(h.FKSAK)}`}.`);
+      causes.push(h.FAKSK ? `Billing block ${h.FAKSK} prevents the invoice.` : 'Nothing blocks billing; the billing run (VF04) has not processed this document yet.');
+    } else {
+      stage = `Overall status ${stTxt(h.GBSTK)}, delivery status ${stTxt(h.LFSTK)}.`;
+    }
+  }
   const deps = [
+    `Processing stage: ${stage || `overall status ${stTxt(h.GBSTK)}`}`,
     `Customer master ${custName}: ${[cust?.LIFSD && `delivery block ${cust.LIFSD}`, cust?.FAKSD && `billing block ${cust.FAKSD}`, ...custBlocks].filter(Boolean).join(', ') || 'no blocks'}.`,
     `Credit management: status ${h.CMGST ? `${h.CMGST} ${cm.get(h.CMGST) || ''}`.trim() : 'not checked'}.`,
     `Logistics: ${dels.length ? `${dels.length} delivery document(s): ${dels.map(d => `${unpad(d.VBELN)} (goods issue ${d.WBSTK || '-'})`).join(', ')}` : 'no delivery created yet'}.`,
+    `Billing: ${bills.length ? `billing document(s) ${bills.map(b => unpad(b.VBELN)).join(', ')}` : 'no billing document yet'}.`,
     `Order type ${h.AUART} default blocks: delivery ${(tvak as Row).LIFSK || 'none'}, billing ${(tvak as Row).FAKSK || 'none'}.`
   ];
   const impact = [`Net value ${money(num(h.NETWR), h.WAERK)} for customer ${custName}.`];
   if (ctx.today && /^\d{8}$/.test(h.VDATU) && h.VDATU !== '00000000') {
     const late = daysBetween(h.VDATU, ctx.today);
-    impact.push(late > 0 ? `Requested delivery date ${fd(h.VDATU)} is ${late} day(s) in the past \u2014 the customer is already waiting.` : `Requested delivery date ${fd(h.VDATU)} (in ${-late} day(s)).`);
+    impact.push(h.LFSTK === 'C' ? `Requested delivery date ${fd(h.VDATU)}; the order is fully delivered.` : late > 0 ? `Requested delivery date ${fd(h.VDATU)} is ${late} day(s) in the past \u2014 the customer is already waiting.` : `Requested delivery date ${fd(h.VDATU)} (in ${-late} day(s)).`);
   }
   if (h.LIFSK || sched.length) impact.push('Shipping, picking and goods issue are stopped until the delivery block is removed.');
   if (h.FAKSK) impact.push('Revenue cannot be invoiced until the billing block is removed.');
@@ -228,11 +279,16 @@ async function salesOrderAgent(ctx: Ctx, orderNo: string): Promise<AgentResult> 
   if (['B', 'C'].includes(h.CMGST)) fixes.push({ fixId: 'SD-CRD', title: 'Release the credit block after a credit decision', mode: 'MANUAL', risk: 'High', recommended: !h.LIFSK && !h.FAKSK, steps: [`Review the customer's exposure (UKM_BP / credit segment).`, `Release order ${doc} in VKM1 (or the credit case in UKM_CASE) once approved by credit management.`], whyManual: 'Credit release is a credit-management decision; no released API for it is available here.' });
   if (incompl.length) fixes.push({ fixId: 'SD-INC', title: 'Complete the missing order data', mode: 'MANUAL', risk: 'Low', recommended: !fixes.some(f => f.recommended), steps: [`VA02 \u2192 order ${doc} \u2192 Edit \u2192 Incompletion log \u2192 maintain each missing field listed above \u2192 Save.`], whyManual: 'The correct values are business data that a person has to supply.' });
   if (custBlocks.length) fixes.push({ fixId: 'SD-CUS', title: `Review the order block on customer ${h.KUNNR}`, mode: 'MANUAL', risk: 'High', recommended: false, steps: [`BP \u2192 customer ${h.KUNNR} \u2192 Sales and Distribution / Status \u2192 remove the order block if no longer valid.`], whyManual: 'Changing customer master blocks affects every order of this customer and needs a business decision.' });
+  const noRec = () => !fixes.some(f => f.recommended);
+  if (h.GBSTK !== 'C' && !dels.length && unconf.length) fixes.push({ fixId: 'SD-ATP', title: 'Make the quantity available and re-confirm the order items', mode: 'MANUAL', risk: 'Medium', recommended: noRec(), steps: unconf.map(u => stockOf(u.i.MATNR, u.i.WERKS) > 0 ? `${u.i.MATNR}: stock exists in plant ${u.i.WERKS}; VA02 \u2192 order ${doc} \u2192 item ${unpad(u.i.POSNR)} \u2192 availability check to confirm ${qty(u.ordered - u.confirmed, u.i.VRKME)}.` : `${u.i.MATNR}: procure or produce ${qty(u.ordered - u.confirmed, u.i.VRKME)} for plant ${u.i.WERKS} (MD04 shows the supply situation), then re-run the availability check in VA02 or rescheduling V_V2.`), whyManual: 'Availability confirmation and stock supply are planning decisions; no released API re-runs the availability check here.' });
+  if (h.GBSTK !== 'C' && !dels.length && !unconf.length && !h.LIFSK && !sched.length && !['B', 'C'].includes(h.CMGST) && !incompl.length) fixes.push({ fixId: 'SD-DLV', title: `Create the outbound delivery for order ${doc}`, mode: 'MANUAL', risk: 'Low', recommended: noRec(), steps: [`VL01N with order ${doc} (or the delivery due list VL10A).`], whyManual: 'Delivery creation is not exposed as an approved action for this app.' });
+  if (h.GBSTK !== 'C' && openDel.length) fixes.push({ fixId: 'SD-PGI', title: `Complete picking and post goods issue for delivery ${openDel.map(d => unpad(d.VBELN)).join(', ')}`, mode: 'MANUAL', risk: 'Medium', recommended: noRec(), steps: openDel.map(d => `VL02N \u2192 delivery ${unpad(d.VBELN)} \u2192 confirm picking \u2192 Post Goods Issue (or ask "Analyze and fix delivery ${unpad(d.VBELN)}").`), whyManual: 'Goods issue is not exposed as an approved action for this app.' });
+  if (h.GBSTK !== 'C' && !openDel.length && (unbilled.length || (h.FKSAK && h.FKSAK !== 'C')) && !h.FAKSK) fixes.push({ fixId: 'SD-BIL', title: `Create the invoice for order ${doc}`, mode: 'MANUAL', risk: 'Low', recommended: noRec(), steps: [`VF01 for ${unbilled.length ? `delivery ${unbilled.map(d => unpad(d.VBELN)).join(', ')}` : `order ${doc}`} (or the billing due list VF04).`], whyManual: 'Billing is not exposed as an approved action for this app.' });
   const status = errors.length ? 'ERROR_FOUND' : 'NO_ERROR';
   return {
     rc: {
       agent: AGENT, module: 'SD', objectType: 'Sales order', objectId: doc, status,
-      error: status === 'NO_ERROR' ? { headline: `Sales order ${doc} has no block, credit hold or incompletion.`, details: [`Overall status ${h.GBSTK || '-'}, delivery status ${h.LFSTK || '-'}.`] } : { headline: errors[0], details: errors.slice(1) },
+      error: status === 'NO_ERROR' ? { headline: `Sales order ${doc} has no block, credit hold or incompletion.`, details: [stage || `Overall status ${h.GBSTK || '-'}, delivery status ${h.LFSTK || '-'}.`] } : { headline: errors[0], details: errors.slice(1) },
       rootCause: { headline: causes[0] || (status === 'NO_ERROR' ? 'No error to explain.' : errors[0]), evidence: causes.slice(1) },
       dependencies: deps, businessImpact: impact, fixes
     },
@@ -557,7 +613,7 @@ export function detectErrorTarget(query: string): Target | null {
   if ((id = m(/\b(?:production|manufacturing|process)\s*order\s*(?:number|no\.?|#)?\s*[:#]?\s*(\d{1,12})\b/i))) return { kind: 'PRODUCTION_ORDER', id };
   if ((id = m(/\b(?:purchase\s*order|PO)\s*(?:number|no\.?|#)?\s*[:#]?\s*(\d{10})\b/i))) return { kind: 'PURCHASE_ORDER', id };
   if ((id = m(/\b(?:outbound\s+)?deliver(?:y|ies)\s*(?:document\s*)?(?:number|no\.?|#)?\s*[:#]?\s*(\d{6,10})\b/i))) return { kind: 'DELIVERY', id };
-  if ((id = m(/\b(?:sales\s*order|order|SO)\s*(?:number|no\.?|#)?\s*[:#]?\s*(\d{1,10})\b/i))) return { kind: 'SALES_ORDER', id };
+  if ((id = m(/\b(?:sales\s*orders?|orders?|SO)\s*(?:number|no\.?|#)?\s*[:#]?\s*(\d{1,10})\b/i))) return { kind: 'SALES_ORDER', id };
   const job = query.match(/\bjob\s+(?:named\s+|name\s+)?["']?([A-Za-z0-9_\/\-.]*[_\/0-9][A-Za-z0-9_\/\-.]*)["']?/i)?.[1];
   if (job) return { kind: 'JOB', id: job.toUpperCase() };
   if (/\b(background\s+)?jobs?\b/i.test(query) && /\b(fail|cancel|abort)/i.test(query)) return { kind: 'JOB', id: '' };

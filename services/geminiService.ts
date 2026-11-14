@@ -15115,7 +15115,7 @@ export async function processSapQuery(
     // "Analyze and fix ..." on S/4HANA: specialized error-resolution agents; fixes execute only after human approval.
     if (backendTarget !== 'ECC') {
       const fixer = await import('./errorResolutionService');
-      if (fixer.isAnalyzeAndFixRequest(query)) {
+      if (fixer.isAnalyzeAndFixRequest(query) || fixer.isSalesOrderCompletionQuestion(query)) {
         onAgentUpdate?.('Intent + Entity Resolution', 'Matched an Analyze & Fix request.');
         onAgentUpdate?.('Agent Router', 'Routed to the Error Resolution Orchestrator (live diagnosis, human-approved fixes).');
         return await fixer.runAnalyzeAndFix(query, onAgentUpdate) as { text: string; toolResults: ToolResult[] };
