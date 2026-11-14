@@ -63,6 +63,7 @@ async function startServer() {
       .then(() => fs.promises.appendFile(path.join(auditDir, `audit-${String(entry.timestamp).slice(0, 10)}.jsonl`), JSON.stringify(entry) + '\n', 'utf-8'))
       .catch(err => console.error('[AUDIT LOG WRITE ERROR]', err));
   };
+  (await import("./services/errorResolutionService")).setErrorResolutionAuditSink(appendAudit);
 
   // Self-signed SAP Gateway certificates are accepted outside the production profile; in production,
   // trust is configured via NODE_EXTRA_CA_CERTS unless SAP_TLS_INSECURE=true is set explicitly.
@@ -294,6 +295,19 @@ async function startServer() {
     const result = await decideLiveUpdateProposal(String(proposalId || ''), decision === 'approve' ? 'approve' : 'reject');
     appendAudit({ timestamp: new Date().toISOString(), event: 'live_update_decision', proposalId, decision, success: result.success, message: result.message.slice(0, 400) });
     res.json(result);
+  });
+
+  // Analyze & Fix — approve / reject / retry / rollback of a proposed error fix (audited inside the service).
+  app.post("/api/error-resolution/decide", async (req, res) => {
+    const { caseId, fixId, decision } = req.body || {};
+    const allowed = ['approve', 'reject', 'retry', 'rollback'];
+    if (!allowed.includes(decision)) return res.status(400).json({ success: false, message: 'decision must be approve, reject, retry or rollback.' });
+    const { decideErrorResolution } = await import("./services/errorResolutionService");
+    try {
+      res.json(await decideErrorResolution(String(caseId || ''), String(fixId || ''), decision, String(req.get('x-user-role') || '')));
+    } catch (e: any) {
+      res.json({ success: false, message: `The fix could not be processed: ${e?.message || e}. Check the live state before trying again.`, state: 'unknown', canRetry: false, canRollback: false, log: [] });
+    }
   });
 
   // SD Autonomous Actions — human approval decision on a live S/4HANA write proposal

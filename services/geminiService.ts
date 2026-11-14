@@ -9966,6 +9966,39 @@ async function buildAccountsPayableReport(query: string): Promise<{ text: string
         toolResults: [{ type: 'fico_accounts_payable_report', toolName: 'queryLiveS8HOData', agentName: AGENTS.FICO_LIVE_AGENT.name, data: { currency: 'USD', sampledInvoices: 0, summary: { overdueCount: 0, overdueValue: 0, blockedCount: 0, blockedValue: 0, discountOpportunityCount: 0, discountValue: 0 }, focusLabel: `invoice ${invoiceIdMatch[1]} (not found)`, rows: [] } }]
       };
     }
+    // "PO number for invoice X": purchase order references of the invoice items (A_SuplrInvcItemPurOrdRef).
+    if (/\b(po|p\.o\.?|pos|purchase\s*orders?|purchasing\s+documents?)\b/i.test(query)) {
+      const rows: Record<string, any>[] = [];
+      for (const i of res) {
+        const items = await sapApi.queryS8HOData('API_SUPPLIERINVOICE_PROCESS_SRV', 'A_SuplrInvcItemPurOrdRef',
+          `$filter=SupplierInvoice eq '${i.SupplierInvoice}' and FiscalYear eq '${i.FiscalYear}'&$select=SupplierInvoiceItem,PurchaseOrder,PurchaseOrderItem,Plant,ReferenceDocument,ReferenceDocumentFiscalYear,SupplierInvoiceItemAmount,DocumentCurrency,QuantityInPurchaseOrderUnit,PurchaseOrderQuantityUnit&$top=500`);
+        if (!Array.isArray(items)) return { text: `The purchase order references of supplier invoice ${i.SupplierInvoice}/${i.FiscalYear} could not be read live from S/4HANA (API_SUPPLIERINVOICE_PROCESS_SRV/A_SuplrInvcItemPurOrdRef): ${String(items?.error || 'no response')}. Nothing was made up.`, toolResults: [] };
+        for (const it of items) rows.push({
+          supplierInvoice: i.SupplierInvoice, fiscalYear: i.FiscalYear, invoiceItem: it.SupplierInvoiceItem, purchaseOrder: it.PurchaseOrder || '\u2014', purchaseOrderItem: it.PurchaseOrderItem || '\u2014',
+          plant: it.Plant || '\u2014', goodsReceipt: it.ReferenceDocument ? `${it.ReferenceDocument}/${it.ReferenceDocumentFiscalYear}` : '\u2014',
+          quantity: `${Number(it.QuantityInPurchaseOrderUnit || 0).toLocaleString('en-US', { maximumFractionDigits: 3 })} ${it.PurchaseOrderQuantityUnit || ''}`.trim(),
+          amount: Number(it.SupplierInvoiceItemAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), currency: it.DocumentCurrency || i.DocumentCurrency || ''
+        });
+      }
+      const pos = [...new Set(rows.map(r => r.purchaseOrder).filter(p => p !== '\u2014'))];
+      const inv0 = res[0];
+      const invLabel = res.map((i: any) => `${i.SupplierInvoice}/${i.FiscalYear}`).join(', ');
+      const text = pos.length
+        ? `Supplier invoice ${invLabel} (supplier ${inv0.InvoicingParty}, company code ${inv0.CompanyCode}, ${Number(inv0.InvoiceGrossAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${inv0.DocumentCurrency || ''}) refers to purchase order${pos.length > 1 ? 's' : ''} **${pos.join(', ')}** (${rows.map(r => `item ${r.invoiceItem} \u2192 PO ${r.purchaseOrder}/${r.purchaseOrderItem}`).join('; ')}).`
+        : `Supplier invoice ${invLabel} has no purchase order reference in S/4HANA (no PO-related invoice items) \u2014 it was posted without a purchase order.`;
+      const report = buildMmReportResult('queryLiveS8HOData', text,
+        `Purchase Orders for Supplier Invoice ${invLabel}`,
+        [{ label: 'Purchase orders', value: pos.join(', ') || '\u2014' }, { label: 'Invoice items', value: String(rows.length) }, { label: 'Supplier', value: String(inv0.InvoicingParty || '\u2014') }],
+        [
+          { key: 'supplierInvoice', label: 'Supplier Invoice' }, { key: 'fiscalYear', label: 'Fiscal Year' }, { key: 'invoiceItem', label: 'Invoice Item' },
+          { key: 'purchaseOrder', label: 'Purchase Order' }, { key: 'purchaseOrderItem', label: 'PO Item' }, { key: 'plant', label: 'Plant' },
+          { key: 'goodsReceipt', label: 'Goods Receipt' }, { key: 'quantity', label: 'Quantity' }, { key: 'amount', label: 'Amount' }, { key: 'currency', label: 'Currency' }
+        ],
+        rows,
+        'Read live from S/4HANA API_SUPPLIERINVOICE_PROCESS_SRV: A_SupplierInvoice (header) and A_SuplrInvcItemPurOrdRef (PO-related invoice items).'
+      );
+      return report;
+    }
     const inv = res[0];
     const currency = inv.DocumentCurrency || 'USD';
     const blockingReason = inv.PaymentBlockingReason || '';
@@ -15077,6 +15110,15 @@ export async function processSapQuery(
       } catch (e: any) {
         const message = `The ECC \u2192 S/4HANA migration assessment could not be completed from live SAP data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
         return { text: message, toolResults: [{ type: 'error', toolName: 'eccS4MigrationAssessment', agentName: 'SAP ECC \u2192 S/4HANA Migration Assessment Agent', data: { error: message } } as ToolResult] };
+      }
+    }
+    // "Analyze and fix ..." on S/4HANA: specialized error-resolution agents; fixes execute only after human approval.
+    if (backendTarget !== 'ECC') {
+      const fixer = await import('./errorResolutionService');
+      if (fixer.isAnalyzeAndFixRequest(query)) {
+        onAgentUpdate?.('Intent + Entity Resolution', 'Matched an Analyze & Fix request.');
+        onAgentUpdate?.('Agent Router', 'Routed to the Error Resolution Orchestrator (live diagnosis, human-approved fixes).');
+        return await fixer.runAnalyzeAndFix(query, onAgentUpdate) as { text: string; toolResults: ToolResult[] };
       }
     }
     // Single-IDoc diagnosis on S/4HANA ("details of IDoc 21004, what is the error, how to fix it") from live EDIDC/EDIDS/T100/DOKTL.

@@ -20,7 +20,7 @@ type Result = { text: string; toolResults: any[] };
 
 const KNOWLEDGE_TYPES = new Set(['gui_card', 'ecc_transactions', 'kb_search', 'download_doc', 'ecc_tcode_launcher', 'sap_knowledge_hub']);
 const UNAVAILABLE_TYPES = new Set(['fico_service_unavailable', 'hana_db_unavailable']);
-const SQL_TOOLS = new Set(['basisLiveData', 'securityLiveData', 'bwLiveData', 'tmLiveData', 'abapLiveData', 'hanaDbIntelligence', 'scenarioLiveData', 'apLiveData', 's4IdocDiagnosis', 'houseBankLiveData', 'creditBlockLiveData', 'arLiveData', 'salesBlockLiveData']);
+const SQL_TOOLS = new Set(['basisLiveData', 'securityLiveData', 'bwLiveData', 'tmLiveData', 'abapLiveData', 'hanaDbIntelligence', 'scenarioLiveData', 'apLiveData', 's4IdocDiagnosis', 'houseBankLiveData', 'creditBlockLiveData', 'arLiveData', 'salesBlockLiveData', 'errorResolution']);
 const MODULE_BY_TOOL: Record<string, LiveModule> = { basisLiveData: 'BASIS', securityLiveData: 'SECURITY', bwLiveData: 'BW', tmLiveData: 'TM', abapLiveData: 'ABAP', queryAdtRaw: 'ABAP' };
 
 function isEcc(r: any): boolean {

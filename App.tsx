@@ -237,6 +237,7 @@ import { idocService } from './services/idocService';
 import { LiveSapUnavailableCard } from './components/LiveSapUnavailableCard';
 import { AnswerTrustPanel } from './components/AnswerTrustPanel';
 import { LiveKpiDashboardCard } from './components/LiveKpiDashboardCard';
+import { ErrorResolutionCard } from './components/ErrorResolutionCard';
 import { sapOperatingModeManager } from './services/sapService';
 
 const isLiveSapUnavailableMessage = (content?: string) =>
@@ -1651,6 +1652,7 @@ const App: React.FC = () => {
             {result.type === 'sd_action_result' && <SdActionResultCard data={result.data} />}
             {result.type === 'sd_action_approval_request' && <SdActionApprovalCard data={result.data} />}
             {result.type === 'live_update_approval_request' && <SdActionApprovalCard data={result.data} endpoint="/api/live-update/decide" />}
+{result.type === 'error_resolution_case' && <ErrorResolutionCard data={result.data} />}
             {result.type === 'live_kpi_dashboard' && <LiveKpiDashboardCard data={result.data} />}
             {result.type === 'fico_action_result' && <SdActionResultCard data={result.data} />}
             {result.type === 'fico_action_approval_request' && <SdActionApprovalCard data={result.data} endpoint="/api/fico-action/decide" />}
