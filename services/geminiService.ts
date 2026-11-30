@@ -4508,18 +4508,21 @@ async function buildSalesOrderInvoiceReport(orderIds: string[]): Promise<{ text:
 // returned billing documents with no way to trace back to the originating sales order. This live-
 // joins the not-yet-cleared billing documents against A_BillingDocumentItem.SalesDocument (which
 // DOES carry the real originating sales order number) so every row includes it.
-async function buildNotPaidSalesOrdersReport(): Promise<{ text: string; toolResults: ToolResult[] } | null> {
+async function buildNotPaidSalesOrdersReport(range?: { from: string; to: string; label: string }): Promise<{ text: string; toolResults: ToolResult[] } | null> {
+  const iso = (v: string) => `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`;
+  const dateFilter = range ? ` and BillingDocumentDate ge datetime'${iso(range.from)}T00:00:00' and BillingDocumentDate le datetime'${iso(range.to)}T23:59:59'` : '';
+  const periodText = range ? ` with a billing date ${range.label.replace(/\((\d{4}-\d{2}-\d{2}) to \1\)/, '($1)')}` : '';
   const billingResult = await sapApi.queryS8HOData(
     'API_BILLING_DOCUMENT_SRV',
     'A_BillingDocument',
-    `$filter=InvoiceClearingStatus ne 'C'&$select=BillingDocument,SoldToParty,BillingDocumentDate,InvoiceClearingStatus,TotalNetAmount,TransactionCurrency&$top=1000`
+    `$filter=InvoiceClearingStatus ne 'C'${dateFilter}&$select=BillingDocument,SoldToParty,BillingDocumentDate,InvoiceClearingStatus,TotalNetAmount,TransactionCurrency&$top=1000`
   );
   if (billingResult?.error || !Array.isArray(billingResult)) return null;
 
   const billingDocs: any[] = billingResult;
   if (billingDocs.length === 0) {
     return {
-      text: 'Live S/4HANA API_BILLING_DOCUMENT_SRV/A_BillingDocument returned HTTP 200 with 0 not-yet-paid invoices.',
+      text: `Live S/4HANA API_BILLING_DOCUMENT_SRV/A_BillingDocument returned HTTP 200 with 0 not-yet-paid invoices${periodText}.`,
       toolResults: [{ type: 'live_odata_records', toolName: 'queryLiveS8HOData', agentName: AGENTS.SD_ORCHESTRATOR.name, data: [] }]
     };
   }
@@ -4549,7 +4552,7 @@ async function buildNotPaidSalesOrdersReport(): Promise<{ text: string; toolResu
   }));
 
   return {
-    text: `Live S/4HANA API_BILLING_DOCUMENT_SRV/A_BillingDocument returned ${rows.length} not-yet-paid invoice(s), cross-referenced with API_BILLING_DOCUMENT_SRV/A_BillingDocumentItem for the originating Sales Order number.`,
+    text: `Live S/4HANA API_BILLING_DOCUMENT_SRV/A_BillingDocument returned ${rows.length} not-yet-paid invoice(s)${periodText}, cross-referenced with API_BILLING_DOCUMENT_SRV/A_BillingDocumentItem for the originating Sales Order number.`,
     toolResults: [{
       type: 'live_odata_records',
       toolName: 'queryLiveS8HOData',
@@ -4557,6 +4560,61 @@ async function buildNotPaidSalesOrdersReport(): Promise<{ text: string; toolResu
       data: rows
     }]
   };
+}
+
+// Not-paid sales orders created in a period: orders from A_SalesOrder by CreationDate, paid = every non-cancelled invoice cleared.
+async function buildNotPaidSalesOrdersInPeriodReport(range: { from: string; to: string; label: string }): Promise<{ text: string; toolResults: ToolResult[] }> {
+  const iso = (v: string) => `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`;
+  const label = range.label.replace(/\((\d{4}-\d{2}-\d{2}) to \1\)/, '($1)');
+  const fail = (what: string, err: any) => ({ text: `The not-paid sales orders created ${label} could not be read live from S/4HANA (${what}): ${String(err?.error || err || 'no response')}. Nothing was made up.`, toolResults: [] as ToolResult[] });
+  const orders: any[] = [];
+  for (let page = 0; page < 20; page++) {
+    const res = await sapApi.queryS8HOData('API_SALES_ORDER_SRV', 'A_SalesOrder',
+      `$filter=CreationDate ge datetime'${iso(range.from)}T00:00:00' and CreationDate le datetime'${iso(range.to)}T23:59:59'&$select=SalesOrder,SalesOrderType,SoldToParty,CreationDate,TotalNetAmount,TransactionCurrency&$orderby=SalesOrder desc&$top=1000&$skip=${page * 1000}`);
+    if (!Array.isArray(res)) return fail('API_SALES_ORDER_SRV/A_SalesOrder', res);
+    orders.push(...res);
+    if (res.length < 1000) break;
+  }
+  const billingByOrder = new Map<string, Set<string>>();
+  for (const chunk of chunkArray(orders.map(o => String(o.SalesOrder || '')).filter(Boolean), 15)) {
+    const res = await sapApi.queryS8HOData('API_BILLING_DOCUMENT_SRV', 'A_BillingDocumentItem', `$filter=${chunk.map(id => `SalesDocument eq '${id}'`).join(' or ')}&$select=BillingDocument,SalesDocument&$top=1000`);
+    if (!Array.isArray(res)) return fail('API_BILLING_DOCUMENT_SRV/A_BillingDocumentItem', res);
+    for (const r of res) {
+      const so = String(r.SalesDocument || ''); const bd = String(r.BillingDocument || '');
+      if (so && bd) billingByOrder.set(so, (billingByOrder.get(so) || new Set<string>()).add(bd));
+    }
+  }
+  const billingHeader = new Map<string, any>();
+  for (const chunk of chunkArray([...new Set([...billingByOrder.values()].flatMap(s => [...s]))], 15)) {
+    const res = await sapApi.queryS8HOData('API_BILLING_DOCUMENT_SRV', 'A_BillingDocument', `$filter=${chunk.map(id => `BillingDocument eq '${id}'`).join(' or ')}&$select=BillingDocument,BillingDocumentDate,InvoiceClearingStatus,BillingDocumentIsCancelled,TotalNetAmount,TransactionCurrency&$top=1000`);
+    if (!Array.isArray(res)) return fail('API_BILLING_DOCUMENT_SRV/A_BillingDocument', res);
+    for (const r of res) billingHeader.set(String(r.BillingDocument), r);
+  }
+  const dash = '\u2014';
+  const rows: any[] = [];
+  let paidCount = 0;
+  for (const o of orders) {
+    const so = String(o.SalesOrder || '');
+    const invoices = [...(billingByOrder.get(so) || [])].map(id => billingHeader.get(id)).filter((h: any) => h && h.BillingDocumentIsCancelled !== true && h.BillingDocumentIsCancelled !== 'X');
+    if (invoices.length && invoices.every((h: any) => String(h.InvoiceClearingStatus || '') === 'C')) { paidCount++; continue; }
+    const open = invoices.filter((h: any) => String(h.InvoiceClearingStatus || '') !== 'C');
+    rows.push({
+      SalesOrder: so,
+      SalesOrderDate: odataDateToIso(o.CreationDate),
+      SoldToParty: o.SoldToParty || dash,
+      OrderNetAmount: o.TotalNetAmount,
+      TransactionCurrency: o.TransactionCurrency,
+      BillingDocument: open.map((h: any) => h.BillingDocument).join(', ') || dash,
+      BillingDocumentDate: open.map((h: any) => odataDateToIso(h.BillingDocumentDate)).join(', ') || dash,
+      InvoiceClearingStatus: open.map((h: any) => h.InvoiceClearingStatus || 'not cleared').join(', ') || dash,
+      PaymentStatus: open.length ? 'Invoiced, not paid' : 'Not invoiced yet'
+    });
+  }
+  const invoicedOpen = rows.filter(r => r.PaymentStatus === 'Invoiced, not paid').length;
+  const text = orders.length
+    ? `Live S/4HANA: ${orders.length} sales order(s) were created ${label} (API_SALES_ORDER_SRV/A_SalesOrder, CreationDate). ${rows.length} of them are not paid yet: ${invoicedOpen} invoiced but the invoice is not cleared, ${rows.length - invoicedOpen} not invoiced yet. ${paidCount} are fully paid (every invoice cleared) and are not listed.`
+    : `Live S/4HANA has no sales orders created ${label} (API_SALES_ORDER_SRV/A_SalesOrder, CreationDate), so there are no unpaid ones.`;
+  return { text, toolResults: [{ type: 'live_odata_records', toolName: 'queryLiveS8HOData', agentName: AGENTS.SD_ORCHESTRATOR.name, data: rows }] };
 }
 
 // "List out all invoice numbers paid last month" — previously unmatched by any specific intent
@@ -16650,7 +16708,15 @@ async function processSapQueryCore(
       onAgentUpdate?.('SAP Metadata/Semantic Catalog', 'Resolved semantic mapping across Billing Document header and item entities to trace the originating Sales Order.');
       onAgentUpdate?.('Agent Router', 'Routed to SD Orchestrator Agent for live not-paid invoice / Sales Order cross-reference.');
       onAgentUpdate?.(AGENTS.SD_ORCHESTRATOR.name, 'Building live not-paid invoices report with originating Sales Order numbers...');
-      const notPaidReport = await buildNotPaidSalesOrdersReport();
+      const yearOnly = query.match(/\b(?:in|for|of|during)\s+(?:the\s+)?(?:year\s+)?(20\d{2})\b/i)?.[1];
+      const notPaidRange = await resolveIdocDateRange(query) || (yearOnly ? { from: `${yearOnly}0101`, to: `${yearOnly}1231`, label: `in ${yearOnly}` } : null);
+      if (notPaidRange && /\b(sales\s*orders?|orders?)\b/i.test(query) && !/\binvoices?\b|\bbilling\b/i.test(query)) {
+        onAgentUpdate?.(AGENTS.SD_ORCHESTRATOR.name, `Reading live sales orders created ${notPaidRange.label} and their invoice clearing status...`);
+        const periodReport = await buildNotPaidSalesOrdersInPeriodReport(notPaidRange);
+        emitClosingPipelineStages(Array.isArray(periodReport.toolResults[0]?.data) ? periodReport.toolResults[0].data.length : undefined);
+        return periodReport;
+      }
+      const notPaidReport = await buildNotPaidSalesOrdersReport(notPaidRange || undefined);
       if (notPaidReport) {
         const rowCount = Array.isArray(notPaidReport.toolResults[0]?.data) ? notPaidReport.toolResults[0].data.length : undefined;
         emitClosingPipelineStages(rowCount);
