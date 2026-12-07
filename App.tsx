@@ -3216,7 +3216,7 @@ const App: React.FC = () => {
                     </button>
                     
                     <div className="absolute left-1/2 -translate-x-1/2 -top-6 pointer-events-none opacity-20 whitespace-nowrap">
-                       <span className="text-[10px] font-black text-[#002f5a] uppercase tracking-[0.3em]">Adi’s Agentic AI SAP</span>
+                       <span className="text-[10px] font-black text-[#002f5a] uppercase tracking-[0.3em]">SAP MINDS AI</span>
                     </div>
 
                     <textarea
