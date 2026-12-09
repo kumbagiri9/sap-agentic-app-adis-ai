@@ -150,12 +150,47 @@ async function startServer() {
   });
 
   // Full-stack secure Gemini API route
+  process.on('unhandledRejection', (reason: any) => {
+    if (reason?.message === 'GENERATION_CANCELLED_BY_USER') return;
+    throw reason;
+  });
+
+  // SAP Configuration Intelligence & Execution: plan state, governed approval/execution, transport creation.
+  const cfgRole = async (req: express.Request) => {
+    const role = String(req.get('x-user-role') || '');
+    const { RBAC_PROFILES } = await import('./services/sapService');
+    if (!role || !(role in RBAC_PROFILES)) throw Object.assign(new Error('A valid authenticated role (x-user-role) is required.'), { status: 403 });
+    return role;
+  };
+  const cfgHandle = (fn: (req: express.Request) => Promise<unknown>) => async (req: express.Request, res: express.Response) => {
+    try { res.json(await fn(req)); } catch (e: any) { res.status(e?.status || 400).json({ error: String(e?.message || e) }); }
+  };
+  app.get('/api/config-migration/:id', cfgHandle(async req => {
+    const p = (await import('./services/configMigrationService')).getConfigPlan(String(req.params.id));
+    if (!p) throw Object.assign(new Error('Plan not found.'), { status: 404 });
+    return p;
+  }));
+  app.post('/api/config-migration/:id/update', cfgHandle(async req => (await import('./services/configMigrationService')).updateConfigPlan(String(req.params.id), req.body || {}, await cfgRole(req))));
+  app.post('/api/config-migration/:id/execute', cfgHandle(async req => (await import('./services/configMigrationService')).executeConfigPlan(String(req.params.id), { itemIds: Array.isArray(req.body?.itemIds) ? req.body.itemIds.map(String) : undefined, dryRun: !!req.body?.dryRun, role: await cfgRole(req) })));
+  app.post('/api/config-migration/:id/stop', cfgHandle(async req => (await import('./services/configMigrationService')).stopConfigPlan(String(req.params.id), await cfgRole(req))));
+  app.post('/api/config-migration/:id/transport', cfgHandle(async req => (await import('./services/configMigrationService')).createCustomizingTransport(String(req.params.id), await cfgRole(req), String(req.body?.description || ''))));
+
   app.post("/api/gemini/query", async (req, res) => {
     const { query, userRole, history, images, backendTarget } = req.body;
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
     const startedAt = Date.now();
+    let cancelled = false;
+    res.on('close', () => { if (!res.writableEnded) cancelled = true; });
+    const auditCancelled = () => appendAudit({
+      timestamp: new Date().toISOString(),
+      userRole,
+      backendTarget,
+      query: typeof query === 'string' ? query.slice(0, 300) : '',
+      status: 'cancelled',
+      durationMs: Date.now() - startedAt
+    });
 
     try {
       const response = await processSapQuery(
@@ -163,11 +198,18 @@ async function startServer() {
         userRole,
         history,
         (name, action) => {
+          // Stop the agent pipeline at its next step once the user pressed Stop.
+          if (cancelled) throw new Error('GENERATION_CANCELLED_BY_USER');
           res.write(JSON.stringify({ type: 'agent_update', name, action }) + '\n');
         },
         images,
         backendTarget
       );
+
+      if (cancelled) {
+        auditCancelled();
+        return;
+      }
 
       // Final pipeline stage: Audit Log — record the completed query/response cycle
       const auditEntry = {
@@ -207,6 +249,10 @@ async function startServer() {
       }) + '\n');
       res.end();
     } catch (error) {
+      if (cancelled) {
+        auditCancelled();
+        return;
+      }
       console.error("Backend error in processSapQuery routing:", error);
       appendAudit({
         timestamp: new Date().toISOString(),

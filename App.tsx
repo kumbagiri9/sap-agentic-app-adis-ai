@@ -237,6 +237,10 @@ import { idocService } from './services/idocService';
 import { LiveSapUnavailableCard } from './components/LiveSapUnavailableCard';
 import { AnswerTrustPanel } from './components/AnswerTrustPanel';
 import { LiveKpiDashboardCard } from './components/LiveKpiDashboardCard';
+import { ProcessFitToStandardCard } from './components/ProcessFitToStandardCard';
+import { ProcessIntelligenceLauncher } from './components/ProcessIntelligenceLauncher';
+import { ConfigMigrationCard } from './components/ConfigMigrationCard';
+import { ConfigMigrationLauncher } from './components/ConfigMigrationLauncher';
 import { ErrorResolutionCard } from './components/ErrorResolutionCard';
 import { sapOperatingModeManager } from './services/sapService';
 
@@ -913,6 +917,9 @@ const App: React.FC = () => {
   ]);
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [isProcessLauncherOpen, setIsProcessLauncherOpen] = useState(false);
+  const [isConfigLauncherOpen, setIsConfigLauncherOpen] = useState(false);
+  const generationAbortRef = useRef<AbortController | null>(null);
   const [activeAgent, setActiveAgent] = useState<{name: string, action: string} | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -1231,6 +1238,17 @@ const App: React.FC = () => {
     setPendingRole(null);
   };
 
+  const stopGeneration = () => {
+    generationAbortRef.current?.abort();
+  };
+
+  const buildStoppedResponseText = (response: { text: string; completedSteps?: { agent: string; action: string }[] }) => {
+    if (response.text) return `${response.text}\n\n---\n⏹ *Generation stopped by user.*`;
+    const steps = response.completedSteps || [];
+    if (steps.length === 0) return '⏹ *Generation stopped by user before any response was received.*';
+    return `⏹ *Generation stopped by user. No final answer was produced. Steps completed before stopping:*\n\n${steps.map(s => `- **${s.agent}**: ${s.action}`).join('\n')}`;
+  };
+
   const handleSubmit = async (e?: React.FormEvent, customQuery?: string) => {
     if (e) e.preventDefault();
     setWorkspaceMode('copilot');
@@ -1420,18 +1438,22 @@ const App: React.FC = () => {
             timestamp: tsApproved
           }]);
           
+          const approvedController = new AbortController();
+          generationAbortRef.current = approvedController;
           const response = await processSapQuery(
             queryToRun, 
             currentUserRole, 
             messages,
             activeAttachedImages.length > 0 ? activeAttachedImages : undefined,
             (name, action) => setActiveAgent({ name, action }),
-            sapBackendTarget
+            sapBackendTarget,
+            approvedController.signal
           );
+          if (generationAbortRef.current === approvedController) generationAbortRef.current = null;
           
           setMessages(prev => [...prev, { 
             role: 'assistant', 
-            content: response.text, 
+            content: response.aborted ? buildStoppedResponseText(response) : response.text, 
             toolResults: response.toolResults, 
             provenance: response.provenance,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
@@ -1469,19 +1491,23 @@ const App: React.FC = () => {
     setIsTyping(true);
     setAttachedImages([]);
     
+    const controller = new AbortController();
+    generationAbortRef.current = controller;
     const response = await processSapQuery(
       q, 
       currentUserRole, 
       messages, // Pass history buffer
       activeAttachedImages.length > 0 ? activeAttachedImages : undefined,
       (name, action) => setActiveAgent({ name, action }),
-      sapBackendTarget
+      sapBackendTarget,
+      controller.signal
     );
+    if (generationAbortRef.current === controller) generationAbortRef.current = null;
     
     const assistantIndex = newMessages.length;
     setMessages(prev => [...prev, { 
       role: 'assistant', 
-      content: response.text, 
+      content: response.aborted ? buildStoppedResponseText(response) : response.text, 
       toolResults: response.toolResults, 
       provenance: response.provenance,
       backendTarget: sapBackendTarget,
@@ -1490,6 +1516,11 @@ const App: React.FC = () => {
     
     setIsTyping(false); 
     setActiveAgent(null);
+
+    if (response.aborted) {
+      setTimeout(() => textareaRef.current?.focus(), 0);
+      return;
+    }
 
     // Speak aloud the returned content in appropriate language
     if (ttsEnabled) {
@@ -1654,6 +1685,8 @@ const App: React.FC = () => {
             {result.type === 'live_update_approval_request' && <SdActionApprovalCard data={result.data} endpoint="/api/live-update/decide" />}
 {result.type === 'error_resolution_case' && <ErrorResolutionCard data={result.data} />}
             {result.type === 'live_kpi_dashboard' && <LiveKpiDashboardCard data={result.data} />}
+        {result.type === 'process_fit_to_standard' && <ProcessFitToStandardCard data={result.data} />}
+        {result.type === 'config_migration_plan' && <ConfigMigrationCard data={result.data} role={currentUserRole} />}
             {result.type === 'fico_action_result' && <SdActionResultCard data={result.data} />}
             {result.type === 'fico_action_approval_request' && <SdActionApprovalCard data={result.data} endpoint="/api/fico-action/decide" />}
             {result.type === 'ewm_action_result' && <SdActionResultCard data={result.data} />}
@@ -1942,6 +1975,18 @@ const App: React.FC = () => {
       />
 
       {/* Human-in-the-Loop Autonomous Self-Healing & Correction Approval Modal */}
+      {isProcessLauncherOpen && (
+        <ProcessIntelligenceLauncher
+          onClose={() => setIsProcessLauncherOpen(false)}
+          onRun={(q) => { setIsProcessLauncherOpen(false); setInput(q); handleSubmit(undefined, q); }}
+        />
+      )}
+      {isConfigLauncherOpen && (
+        <ConfigMigrationLauncher
+          onClose={() => setIsConfigLauncherOpen(false)}
+          onRun={(q) => { setIsConfigLauncherOpen(false); setInput(q); handleSubmit(undefined, q); }}
+        />
+      )}
       <SelfHealingApprovalModal
         isOpen={!!pendingSelfHealing}
         onClose={() => setPendingSelfHealing(null)}
@@ -2203,6 +2248,30 @@ const App: React.FC = () => {
                   <div className="flex flex-col min-w-0">
                     <span className="text-[11px] font-black uppercase tracking-tight truncate">IDoc Reverse Engineering</span>
                     <span className="text-[9px] text-indigo-300 font-bold">Live ECC IDocs → S/4 Fit-to-Standard (Word)</span>
+                  </div>
+                </button>
+                <button 
+                  onClick={() => setIsProcessLauncherOpen(true)}
+                  className="flex items-center space-x-3 p-3 bg-gradient-to-br from-[#0c2340] to-indigo-950 text-white rounded-xl hover:from-indigo-900 transition-all text-left shadow border border-indigo-900/60 group"
+                >
+                  <div className="w-8 h-8 bg-indigo-900/50 text-indigo-300 rounded-lg flex items-center justify-center group-hover:bg-indigo-600 group-hover:text-white transition-colors shrink-0">
+                    <i className="fas fa-sitemap"></i>
+                  </div>
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-[11px] font-black uppercase tracking-tight truncate">Process Intelligence & Fit-to-Standard</span>
+                    <span className="text-[9px] text-indigo-300 font-bold">Live ECC Process → S/4 Coverage & Clean Core</span>
+                  </div>
+                </button>
+                <button 
+                  onClick={() => setIsConfigLauncherOpen(true)}
+                  className="flex items-center space-x-3 p-3 bg-gradient-to-br from-[#0c2340] to-emerald-950 text-white rounded-xl hover:from-emerald-900 transition-all text-left shadow border border-emerald-900/60 group"
+                >
+                  <div className="w-8 h-8 bg-emerald-900/50 text-emerald-300 rounded-lg flex items-center justify-center group-hover:bg-emerald-600 group-hover:text-white transition-colors shrink-0">
+                    <i className="fas fa-gears"></i>
+                  </div>
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-[11px] font-black uppercase tracking-tight truncate">SAP Configuration Intelligence & Execution</span>
+                    <span className="text-[9px] text-emerald-300 font-bold">ECC Config → S/4 Plan, Approve, Execute, Verify</span>
                   </div>
                 </button>
               </div>
@@ -3256,13 +3325,25 @@ const App: React.FC = () => {
                       )}
                     </button>
 
-                    <button 
-                      type="submit" 
-                      disabled={isTyping || (!input.trim() && !attachedFile)} 
-                      className="absolute right-3 bg-[#002f5a] text-white h-10 w-10 md:h-12 md:w-12 rounded-2xl hover:bg-blue-900 transition-all shadow-lg flex items-center justify-center active:scale-95 disabled:opacity-50 bottom-1.5 md:bottom-2"
-                    >
-                      {isTyping ? <i className="fas fa-circle-notch fa-spin"></i> : <i className="fas fa-arrow-up"></i>}
-                    </button>
+                    {isTyping ? (
+                      <button
+                        type="button"
+                        onClick={stopGeneration}
+                        title="Stop generation"
+                        aria-label="Stop generation"
+                        className="absolute right-3 bg-[#002f5a] text-white h-10 w-10 md:h-12 md:w-12 rounded-2xl hover:bg-rose-600 transition-all shadow-lg flex items-center justify-center active:scale-95 bottom-1.5 md:bottom-2"
+                      >
+                        <i className="fas fa-stop"></i>
+                      </button>
+                    ) : (
+                      <button 
+                        type="submit" 
+                        disabled={!input.trim() && !attachedFile} 
+                        className="absolute right-3 bg-[#002f5a] text-white h-10 w-10 md:h-12 md:w-12 rounded-2xl hover:bg-blue-900 transition-all shadow-lg flex items-center justify-center active:scale-95 disabled:opacity-50 bottom-1.5 md:bottom-2"
+                      >
+                        <i className="fas fa-arrow-up"></i>
+                      </button>
+                    )}
                   </form>
                 </div>
               </div>

@@ -22,8 +22,11 @@ export async function processSapQuery(
   history: Message[] = [],
   images?: { name: string; type: string; data: string }[],
   onAgentUpdate?: (agent: string, action: string) => void,
-  backendTarget: SapBackendTarget = 'BOTH'
-): Promise<{ text: string; toolResults: ToolResult[]; provenance?: any }> {
+  backendTarget: SapBackendTarget = 'BOTH',
+  signal?: AbortSignal
+): Promise<{ text: string; toolResults: ToolResult[]; provenance?: any; aborted?: boolean; completedSteps?: { agent: string; action: string }[] }> {
+  const completedSteps: { agent: string; action: string }[] = [];
+  let receivedResult: { text: string; toolResults: ToolResult[]; provenance?: any } | null = null;
   try {
     const cleanHistory = sanitizeHistory(history);
 
@@ -32,7 +35,8 @@ export async function processSapQuery(
       headers: {
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ query, userRole, history: cleanHistory, images, backendTarget })
+      body: JSON.stringify({ query, userRole, history: cleanHistory, images, backendTarget }),
+      signal
     });
 
     if (response.status === 413) {
@@ -42,7 +46,8 @@ export async function processSapQuery(
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ query, userRole, history: [], images, backendTarget })
+        body: JSON.stringify({ query, userRole, history: [], images, backendTarget }),
+        signal
       });
     }
 
@@ -81,11 +86,13 @@ export async function processSapQuery(
         try {
           const data = JSON.parse(trimmedLine);
           if (data.type === 'agent_update') {
+            completedSteps.push({ agent: data.name, action: data.action });
             onAgentUpdate?.(data.name, data.action);
           } else if (data.type === 'result') {
             finalText = data.text;
             finalToolResults = data.toolResults || [];
             finalProvenance = data.provenance || undefined;
+            receivedResult = { text: finalText, toolResults: finalToolResults, provenance: finalProvenance };
           }
         } catch (err) {
           console.error('Error parsing streaming line:', trimmedLine, err);
@@ -131,6 +138,11 @@ export async function processSapQuery(
 
     return { text: finalText, toolResults: finalToolResults, provenance: finalProvenance };
   } catch (error) {
+    if (signal?.aborted) {
+      // Keep a result that already arrived before the stop click.
+      if (receivedResult) return { ...receivedResult, aborted: true, completedSteps };
+      return { text: '', toolResults: [], aborted: true, completedSteps };
+    }
     console.error("Error calling backend Gemini API:", error);
     return {
       text: "[LIVE_SAP_UNAVAILABLE] I encountered an error connecting to the SAP Core Gateway. Please verify the environment credentials.",

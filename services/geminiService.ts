@@ -15348,6 +15348,34 @@ export async function processSapQuery(
   }
   // Sidebar "S/4 Migration Suite": read-only ECC discovery + S/4HANA target check -> Word assessment (any backend mode).
   if (!(images && images.length > 0)) {
+    // SAP Configuration Intelligence & Execution: read-only discovery + governed plan; writes happen only after approval on the card.
+    const cfg = await import('./configMigrationService');
+    if (cfg.isConfigMigrationRequest(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', 'Matched an ECC \u2192 S/4HANA configuration migration request.');
+      onAgentUpdate?.('Agent Router', 'Routed to the Master Configuration Orchestration Agent (read-only discovery; execution only after human approval).');
+      try {
+        return await cfg.buildConfigMigrationPlan(query, onAgentUpdate) as { text: string; toolResults: ToolResult[] };
+      } catch (e: any) {
+        const message = `The configuration migration plan could not be built from live SAP data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'configMigration', agentName: 'Master Configuration Orchestration Agent', data: { error: message } } as ToolResult] };
+      }
+    }
+    // Process Intelligence & Fit-to-Standard: needs a named end-to-end process (Order-to-Cash, Procure-to-Pay, ...).
+    const pfs = await import('./processFitToStandardService');
+    if (pfs.isProcessFitToStandardRequest(query)) {
+      onAgentUpdate?.('Intent + Entity Resolution', 'Matched a process reverse-engineering / S/4HANA fit-to-standard request.');
+      onAgentUpdate?.('Agent Router', 'Routed to the Process Intelligence Orchestration Agent (read-only ECC discovery, S/4HANA target verification).');
+      try {
+        const llm = async (systemInstruction: string, prompt: string, json?: boolean) => {
+          const resp = await generateContentWithFallback({ model: 'gemini-3.1-flash-lite', contents: [{ role: 'user', parts: [{ text: prompt }] }], config: { systemInstruction, maxOutputTokens: 8192, ...(json ? { responseMimeType: 'application/json' } : {}) } });
+          return (resp.text || '').trim();
+        };
+        return await pfs.buildProcessFitToStandard(query, llm, onAgentUpdate) as { text: string; toolResults: ToolResult[] };
+      } catch (e: any) {
+        const message = `The process fit-to-standard analysis could not be completed from live SAP data: ${String(e?.message || e).replace(/^\[LIVE SAP REQUIRED\]\s*/, '')}`;
+        return { text: message, toolResults: [{ type: 'error', toolName: 'processFitToStandard', agentName: 'Process Intelligence Orchestration Agent', data: { error: message } } as ToolResult] };
+      }
+    }
     // IDoc reverse engineering for S/4HANA (field-level, fit-to-standard, Word report) — read-only ECC discovery.
     const idocRe = await import('./eccIdocReverseEngineeringService');
     if (idocRe.isEccIdocReverseEngineeringRequest(query)) {
