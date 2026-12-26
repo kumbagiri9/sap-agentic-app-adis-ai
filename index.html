@@ -21,6 +21,21 @@
             -ms-overflow-style: none;
             scrollbar-width: none;
         }
+        /* Slim scrollbar for the chat conversation area */
+        .chat-scrollbar {
+            scrollbar-gutter: stable;
+            overscroll-behavior: contain;
+            -webkit-overflow-scrolling: touch;
+        }
+        /* Firefox; Chromium/Safari use the 6px ::-webkit-scrollbar rules below (the standard properties would override them). */
+        @supports not selector(::-webkit-scrollbar) {
+            .chat-scrollbar { scrollbar-width: thin; scrollbar-color: rgba(100, 116, 139, 0.45) transparent; }
+        }
+        .chat-scrollbar::-webkit-scrollbar { width: 6px; }
+        .chat-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .chat-scrollbar::-webkit-scrollbar-thumb { background-color: rgba(100, 116, 139, 0.45); border-radius: 9999px; }
+        .chat-scrollbar::-webkit-scrollbar-thumb:hover { background-color: rgba(71, 85, 105, 0.7); }
+        .chat-scrollbar:focus { outline: none; }
     </style>
     <link rel="stylesheet" href="/index.css">
 </head>

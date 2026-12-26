@@ -175,6 +175,9 @@ async function startServer() {
   app.post('/api/config-migration/:id/stop', cfgHandle(async req => (await import('./services/configMigrationService')).stopConfigPlan(String(req.params.id), await cfgRole(req))));
   app.post('/api/config-migration/:id/transport', cfgHandle(async req => (await import('./services/configMigrationService')).createCustomizingTransport(String(req.params.id), await cfgRole(req), String(req.body?.description || ''))));
 
+  // Enterprise Planning & Intelligence (feature flag ENTERPRISE_PLANNING_ENABLED; routes answer 404 while it is off).
+  (await import('./services/planning/planningApi')).registerPlanningRoutes(app, appendAudit);
+
   app.post("/api/gemini/query", async (req, res) => {
     const { query, userRole, history, images, backendTarget } = req.body;
 
@@ -508,6 +511,9 @@ async function startServer() {
     const report = eccService.getAutonomousReport();
     res.json(report);
   });
+
+  // Live status metrics for the Copilot welcome dashboard (measured evidence only).
+  (await import("./services/dashboardMetricsService")).registerDashboardMetricsRoute(app, auditDir);
 
   registerSystemRoutes(app);
   registerAdminRoutes(app);

@@ -241,6 +241,9 @@ import { ProcessFitToStandardCard } from './components/ProcessFitToStandardCard'
 import { ProcessIntelligenceLauncher } from './components/ProcessIntelligenceLauncher';
 import { ConfigMigrationCard } from './components/ConfigMigrationCard';
 import { ConfigMigrationLauncher } from './components/ConfigMigrationLauncher';
+import { LiveStatusStrip } from './components/LiveStatusStrip';
+// Loaded only when the Enterprise Planning feature flag is on, so the module adds nothing to the default bundle path.
+const EnterprisePlanningWorkspace = React.lazy(() => import('./components/planning/EnterprisePlanningWorkspace'));
 import { ErrorResolutionCard } from './components/ErrorResolutionCard';
 import { sapOperatingModeManager } from './services/sapService';
 
@@ -531,12 +534,19 @@ class ToolResultErrorBoundary extends React.Component<{ children: React.ReactNod
   }
 }
 
+// Initial assistant message. Its text still drives the header theme, Copy and Speak; only its body is not rendered.
+const WELCOME_MESSAGE_CONTENT = "# **SAP Control Center Online**\n## System Status: Operational\n\nWelcome back. Your identity has been verified via Active Directory.\n\n- **Security Layer**: RBAC Active Security Layer enabled.\n- **Knowledge Base**: Internal-Only RAG Cluster Online.\n- **Access Level**: Restricted based on your active role profile.";
+
 const App: React.FC = () => {
   const [currentUserRole, setCurrentUserRole] = useState<UserRole>('Functional Consultant');
   const [sapBackendTarget, setSapBackendTarget] = useState<SapBackendTarget>('BOTH');
   const [isAuthenticated, setIsAuthenticated] = useState(true); // Initial state true for first load, or set to false to force initial login
   const [pendingRole, setPendingRole] = useState<UserRole | null>(null);
-  const [workspaceMode, setWorkspaceMode] = useState<'copilot' | 'studio' | 'fiori'>('copilot');
+  const [workspaceMode, setWorkspaceMode] = useState<'copilot' | 'studio' | 'fiori' | 'planning'>('copilot');
+  const [planningEnabled, setPlanningEnabled] = useState(false);
+  useEffect(() => {
+    fetch('/api/planning/feature').then(r => (r.ok ? r.json() : { enabled: false })).then(d => setPlanningEnabled(!!d?.enabled)).catch(() => setPlanningEnabled(false));
+  }, []);
   const [pendingSelfHealing, setPendingSelfHealing] = useState<HealingProposal | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
 
@@ -911,7 +921,7 @@ const App: React.FC = () => {
   const [messages, setMessages] = useState<Message[]>([
     { 
       role: 'assistant', 
-      content: "# **SAP Control Center Online**\n## System Status: Operational\n\nWelcome back. Your identity has been verified via Active Directory.\n\n- **Security Layer**: RBAC Active Security Layer enabled.\n- **Knowledge Base**: Internal-Only RAG Cluster Online.\n- **Access Level**: Restricted based on your active role profile.",
+      content: WELCOME_MESSAGE_CONTENT,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }
   ]);
@@ -924,6 +934,27 @@ const App: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Chat scrolling: the user is "reviewing" when they scrolled away from the latest content themselves.
+  const reviewingRef = useRef(false);
+  const programmaticScrollUntilRef = useRef(0);
+  const lastUserScrollInputRef = useRef(0);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const markUserScrollInput = () => { lastUserScrollInputRef.current = Date.now(); programmaticScrollUntilRef.current = 0; };
+  const handleChatScroll = () => {
+    const c = scrollRef.current;
+    if (!c) return;
+    const away = c.scrollHeight - c.scrollTop - c.clientHeight > 160;
+    setShowJumpToLatest(away);
+    if (Date.now() < programmaticScrollUntilRef.current) return;
+    reviewingRef.current = away;
+  };
+  const jumpToLatest = () => {
+    const c = scrollRef.current;
+    if (!c) return;
+    reviewingRef.current = false;
+    programmaticScrollUntilRef.current = Date.now() + 900;
+    c.scrollTo({ top: c.scrollHeight, behavior: 'smooth' });
+  };
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Auto-expand textarea height based on content
@@ -1153,14 +1184,18 @@ const App: React.FC = () => {
   const prevMessagesCountRef = useRef(messages.length);
 
   const scrollToUserQuestion = (targetMsgIdx: number) => {
+    const startedAt = Date.now();
     const performScroll = () => {
       const container = scrollRef.current;
       if (!container) return;
+      // Stop the follow-up corrections once the user scrolls on their own.
+      if (lastUserScrollInputRef.current > startedAt) return;
       const targetEl = document.getElementById(`chat-msg-${targetMsgIdx}`);
       if (targetEl) {
         const containerRect = container.getBoundingClientRect();
         const targetRect = targetEl.getBoundingClientRect();
         const scrollOffset = targetRect.top - containerRect.top + container.scrollTop - 24;
+        programmaticScrollUntilRef.current = Date.now() + 900;
         container.scrollTo({
           top: Math.max(0, scrollOffset),
           behavior: 'smooth'
@@ -1192,6 +1227,8 @@ const App: React.FC = () => {
 
     if (currentLen > prevLen) {
       if (lastMsg && lastMsg.role === 'assistant') {
+        // The user is reading earlier messages: leave their position alone (the Latest button takes them down).
+        if (reviewingRef.current) return;
         // A new response is generated: scroll to the user's question at the top of the chat viewport
         let userMsgIdx = -1;
         for (let i = messages.length - 2; i >= 0; i--) {
@@ -1209,12 +1246,14 @@ const App: React.FC = () => {
         return;
       } else if (lastMsg && lastMsg.role === 'user') {
         // User submitted a question: scroll to reveal question and typing indicator
+        reviewingRef.current = false;
         scrollToUserQuestion(messages.length - 1);
         return;
       }
     }
 
-    if (isTyping && scrollRef.current) {
+    if (isTyping && scrollRef.current && !reviewingRef.current) {
+      programmaticScrollUntilRef.current = Date.now() + 300;
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages, isTyping, activeAgent]);
@@ -2636,6 +2675,16 @@ const App: React.FC = () => {
               >
                 Model Adapt Studio
               </button>
+              {planningEnabled && (
+                <button
+                  onClick={() => setWorkspaceMode('planning')}
+                  className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-tight transition-all duration-200 cursor-pointer ${workspaceMode === 'planning' ? 'bg-[#002f5a] text-white shadow-sm' : 'text-slate-600 hover:text-slate-850'}`}
+                  id="enterprise-planning-toggle-btn"
+                  title="Enterprise Planning & Intelligence: unified planning, forecasting, what-if scenarios and governed planning-to-execution on live SAP data"
+                >
+                  Enterprise Planning
+                </button>
+              )}
             </div>
             <div className="hidden sm:block px-3 py-1 bg-blue-50 text-blue-700 text-[9px] font-black uppercase tracking-widest rounded-full border border-blue-100">
                Governance Enabled
@@ -2664,7 +2713,13 @@ const App: React.FC = () => {
               </div>
             </div>
           )}
-          {workspaceMode === 'studio' ? (
+          {workspaceMode === 'planning' && planningEnabled ? (
+            <div className="flex-1 overflow-y-auto no-scrollbar bg-slate-50 pb-16">
+              <React.Suspense fallback={<div className="p-8 text-sm text-slate-500">Loading Enterprise Planning &amp; Intelligence...</div>}>
+                <EnterprisePlanningWorkspace userRole={currentUserRole} />
+              </React.Suspense>
+            </div>
+          ) : workspaceMode === 'studio' ? (
             <div className="flex-1 overflow-y-auto p-4 md:p-8 no-scrollbar pb-16">
               <SapFineTuningStudio userRole={currentUserRole} />
             </div>
@@ -2682,88 +2737,23 @@ const App: React.FC = () => {
                 className="flex-1 flex h-full flex-col relative overflow-hidden transition-all duration-300"
                 style={{ width: sapPanelOpen ? `${100 - sapPanelWidth}%` : '100%', flex: sapPanelOpen ? 'none' : '1 1 0%' }}
               >
-                <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 md:p-10 space-y-8 no-scrollbar pb-[165px] lg:pb-32">
+                <div
+                  ref={scrollRef}
+                  onScroll={handleChatScroll}
+                  onWheel={markUserScrollInput}
+                  onTouchStart={markUserScrollInput}
+                  onMouseDown={markUserScrollInput}
+                  onKeyDown={e => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) markUserScrollInput(); }}
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Conversation"
+                  className="flex-1 overflow-y-auto p-4 md:p-10 space-y-8 chat-scrollbar pb-[165px] lg:pb-32"
+                >
                 <div className="max-w-4xl mx-auto w-full space-y-8">
                   {messages.length === 1 && (
-                    <div className="space-y-4 animate-in fade-in duration-700">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/80 shadow-sm">
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-[10px] font-black text-emerald-700 uppercase tracking-wider">System Health</span>
-                            <span className="text-sm font-black text-emerald-600">98.7%</span>
-                          </div>
-                          <div className="w-full h-1.5 bg-emerald-200 rounded-full overflow-hidden">
-                            <div className="h-full bg-emerald-500 rounded-full" style={{ width: '98.7%' }}></div>
-                          </div>
-                          <div className="text-[9px] text-emerald-600 mt-2 font-semibold">All SAP modules operational</div>
-                        </div>
-                        <div className="p-4 rounded-xl border border-violet-200 bg-violet-50/80 shadow-sm">
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-[10px] font-black text-violet-700 uppercase tracking-wider">Live Data Trust</span>
-                            <span className="text-sm font-black text-violet-600">100%</span>
-                          </div>
-                          <div className="w-full h-1.5 bg-violet-200 rounded-full overflow-hidden">
-                            <div className="h-full bg-violet-500 rounded-full" style={{ width: '100%' }}></div>
-                          </div>
-                          <div className="text-[9px] text-violet-600 mt-2 font-semibold">Zero fallback branch; live backend only</div>
-                        </div>
-                        <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/80 shadow-sm">
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-[10px] font-black text-indigo-700 uppercase tracking-wider">AI Confidence</span>
-                            <span className="text-sm font-black text-indigo-600">94.3%</span>
-                          </div>
-                          <div className="w-full h-1.5 bg-indigo-200 rounded-full overflow-hidden">
-                            <div className="h-full bg-indigo-500 rounded-full" style={{ width: '94.3%' }}></div>
-                          </div>
-                          <div className="text-[9px] text-indigo-600 mt-2 font-semibold">Cross-module query accuracy verified</div>
-                        </div>
-                        <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/80 shadow-sm">
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-[10px] font-black text-amber-700 uppercase tracking-wider">Governance Score</span>
-                            <span className="text-sm font-black text-amber-600">100%</span>
-                          </div>
-                          <div className="w-full h-1.5 bg-amber-200 rounded-full overflow-hidden">
-                            <div className="h-full bg-amber-500 rounded-full" style={{ width: '100%' }}></div>
-                          </div>
-                          <div className="text-[9px] text-amber-600 mt-2 font-semibold">Human approval gated • Audit trail active</div>
-                        </div>
-                      </div>
-                      <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 shadow-sm">
-                        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-center">
-                          <div>
-                            <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">SAP ECC</div>
-                            <div className="flex items-center justify-center space-x-1">
-                              <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></span>
-                              <span className="text-[9px] font-bold text-slate-700">Live</span>
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">S/4HANA</div>
-                            <div className="flex items-center justify-center space-x-1">
-                              <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></span>
-                              <span className="text-[9px] font-bold text-slate-700">Live</span>
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Approval Engine</div>
-                            <div className="flex items-center justify-center space-x-1">
-                              <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></span>
-                              <span className="text-[9px] font-bold text-slate-700">Ready</span>
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Audit Trail</div>
-                            <div className="flex items-center justify-center space-x-1">
-                              <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></span>
-                              <span className="text-[9px] font-bold text-slate-700">Active</span>
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider mb-1">Last Sync</div>
-                            <div className="text-[9px] font-bold text-slate-700">Now</div>
-                          </div>
-                        </div>
-                      </div>
+                    <div className="animate-in fade-in duration-700">
+                      {/* Live status: every value is measured by /api/dashboard/metrics; missing evidence shows Unavailable / Not Verified. */}
+                      <LiveStatusStrip />
                     </div>
                   )}
                   {messages.map((msg, idx) => (
@@ -2829,11 +2819,14 @@ const App: React.FC = () => {
                                 : msg.backendTarget === 'ECC'
                                 ? (t => ({ ...t, title: t.title.replace('S/4HANA INTEGRATION COPILOT', 'SAP ECC INTEGRATION COPILOT') }))(getMessageTheme(msg.content))
                                 : getMessageTheme(msg.content);
+                              const isWelcome = idx === 0 && msg.content === WELCOME_MESSAGE_CONTENT;
+                              // All response cards: same 1px border, color and radius on all four sides (no left accent bar).
+                              const cardBorder = theme.border.split(' ').filter(c => !c.startsWith('border-l-')).join(' ');
 
                               return (
-                                <div className={`p-5 md:p-8 bg-white border ${theme.border} text-slate-800 rounded-2xl rounded-tl-none shadow-md hover:shadow-lg transition-all duration-300 relative overflow-hidden flex flex-col space-y-5`}>
+                                <div className={`${isWelcome ? 'px-5 py-3 md:px-8' : 'p-5 md:p-8 space-y-5'} rounded-2xl bg-white border ${cardBorder} text-slate-800 shadow-md hover:shadow-lg transition-all duration-300 relative overflow-hidden flex flex-col`}>
                                   {/* Color coded modern header with enterprise badges */}
-                                  <div className="flex flex-wrap items-center justify-between border-b border-slate-100 pb-3 gap-3 shrink-0">
+                                  <div className={`flex flex-wrap items-center justify-between gap-3 shrink-0 ${isWelcome ? '' : 'border-b border-slate-100 pb-3'}`}>
                                     <div className="flex items-center space-x-2.5">
                                       <div className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center">
                                         <i className={`${theme.icon} text-xs`}></i>
@@ -2886,6 +2879,7 @@ const App: React.FC = () => {
                                   </div>
                                   
                                   {/* Beautifully styled Markdown components */}
+                                  {!isWelcome && (
                                   <div className="text-slate-700 leading-relaxed text-sm md:text-base space-y-4">
                                     <ReactMarkdown 
                                       remarkPlugins={[remarkGfm]}
@@ -2954,6 +2948,7 @@ const App: React.FC = () => {
                                       {msg.content}
                                     </ReactMarkdown>
                                   </div>
+                                  )}
                                   <AnswerTrustPanel provenance={msg.provenance} onAsk={(q) => handleSubmit(undefined, q)} />
                                 </div>
                               );
@@ -3049,7 +3044,18 @@ const App: React.FC = () => {
                 )}
               </div>
 
-              <div className="absolute bottom-0 left-0 right-0 p-4 md:p-8 bg-gradient-to-t from-[#f0f2f5] via-[#f0f2f5] to-transparent z-40">
+              {showJumpToLatest && (
+                <button
+                  type="button"
+                  onClick={jumpToLatest}
+                  id="chat-jump-latest-btn"
+                  title="Scroll to the latest message"
+                  className="absolute right-5 bottom-[118px] md:bottom-[150px] z-50 flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-[#002f5a] shadow-md hover:bg-slate-50 cursor-pointer"
+                >
+                  <i className="fas fa-arrow-down"></i>Latest
+                </button>
+              )}
+              <div className="absolute bottom-0 left-0 right-2 p-4 md:p-8 bg-gradient-to-t from-[#f0f2f5] via-[#f0f2f5] to-transparent z-40">
                 <div className="max-w-4xl mx-auto w-full relative group">
                   {attachedFile && (
                     <div className="absolute -top-12 left-0 flex items-center space-x-2 bg-white border border-blue-200 px-3 py-1.5 rounded-full shadow-sm animate-in slide-in-from-bottom-2">
