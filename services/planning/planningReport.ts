@@ -1,7 +1,8 @@
 // Enterprise Planning & Intelligence: downloadable reports (PDF, Excel, Word) built on the server from a persisted
 // snapshot and its scenarios, so the file contains exactly the governed numbers, natures and lineage shown on screen.
 import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+// Named import: the default import resolves to the module object in the CommonJS server bundle.
+import { autoTable } from 'jspdf-autotable';
 import { buildDocx, type DocBlock } from '../docxWriter';
 import { DOMAIN_LABELS, type DataNature, type Scenario, type Snapshot, type ForecastResult, type Series } from './planningTypes';
 
